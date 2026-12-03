@@ -1,5 +1,7 @@
 package com.emergence.core;
 
+import com.emergence.game.StrategyType;
+
 /**
  * Explicit, validated configuration for a simulation run.
  * Defaults follow PRD Section 8.1 (100x100 world, 100 initial agents).
@@ -62,6 +64,11 @@ public final class SimulationConfig {
     private double alignmentWeight = 1.0;
     private double cohesionWeight = 1.1;
 
+    // Analytics & experiment parameters
+    private int analyticsSampleInterval = 1;
+    private int analyticsMaxHistory = 2000;
+    private StrategyType initialStrategyOverride = null;
+
     public SimulationConfig() {
     }
 
@@ -84,8 +91,33 @@ public final class SimulationConfig {
         if (maxAgentEnergy <= 0 || maxAgentHealth <= 0) {
             throw new IllegalArgumentException("Max energy and health must be positive");
         }
+        if (initialAgentEnergy < 0 || initialAgentHealth < 0) {
+            throw new IllegalArgumentException("Initial energy and health cannot be negative");
+        }
+        if (initialFoodCellDensity < 0.0 || initialFoodCellDensity > 1.0) {
+            throw new IllegalArgumentException("initialFoodCellDensity must be between 0.0 and 1.0");
+        }
+        if (waterFraction < 0.0 || forestFraction < 0.0 || hazardFraction < 0.0
+                || (waterFraction + forestFraction + hazardFraction) > 1.0 + 1e-9) {
+            throw new IllegalArgumentException("Terrain fractions must be non-negative and sum to <= 1.0");
+        }
+        if (mutationRate < 0.0 || mutationRate > 1.0) {
+            throw new IllegalArgumentException("mutationRate must be between 0.0 and 1.0");
+        }
+        if (mutationStrength < 0.0) {
+            throw new IllegalArgumentException("mutationStrength cannot be negative");
+        }
+        if (defaultPerceptionRadius < 0 || interactionRadius < 0) {
+            throw new IllegalArgumentException("Radii cannot be negative");
+        }
         if (ticksPerSecond <= 0) {
             throw new IllegalArgumentException("ticksPerSecond must be positive");
+        }
+        if (analyticsSampleInterval <= 0) {
+            throw new IllegalArgumentException("analyticsSampleInterval must be positive");
+        }
+        if (analyticsMaxHistory <= 0) {
+            throw new IllegalArgumentException("analyticsMaxHistory must be positive");
         }
     }
 
@@ -206,5 +238,66 @@ public final class SimulationConfig {
     public void setMutationStrength(double mutationStrength) { this.mutationStrength = mutationStrength; }
     public boolean isStrategyInheritanceEnabled() { return strategyInheritanceEnabled; }
     public void setStrategyInheritanceEnabled(boolean strategyInheritanceEnabled) { this.strategyInheritanceEnabled = strategyInheritanceEnabled; }
+
+    // Analytics & experiment getters/setters
+    public int getAnalyticsSampleInterval() { return analyticsSampleInterval; }
+    public void setAnalyticsSampleInterval(int analyticsSampleInterval) { this.analyticsSampleInterval = analyticsSampleInterval; }
+
+    public int getAnalyticsMaxHistory() { return analyticsMaxHistory; }
+    public void setAnalyticsMaxHistory(int analyticsMaxHistory) { this.analyticsMaxHistory = analyticsMaxHistory; }
+
+    public StrategyType getInitialStrategyOverride() { return initialStrategyOverride; }
+    public void setInitialStrategyOverride(StrategyType initialStrategyOverride) { this.initialStrategyOverride = initialStrategyOverride; }
+
+    /**
+     * Creates an independent deep copy of this configuration.
+     */
+    public SimulationConfig copy() {
+        SimulationConfig copy = new SimulationConfig();
+        copy.evolutionEnabled = this.evolutionEnabled;
+        copy.mutationRate = this.mutationRate;
+        copy.mutationStrength = this.mutationStrength;
+        copy.strategyInheritanceEnabled = this.strategyInheritanceEnabled;
+        copy.worldWidth = this.worldWidth;
+        copy.worldHeight = this.worldHeight;
+        copy.initialPopulation = this.initialPopulation;
+        copy.maxPopulation = this.maxPopulation;
+        copy.randomSeed = this.randomSeed;
+        copy.wrapEdges = this.wrapEdges;
+        copy.initialFoodCellDensity = this.initialFoodCellDensity;
+        copy.maxCellResource = this.maxCellResource;
+        copy.resourceRegenerationRate = this.resourceRegenerationRate;
+        copy.waterFraction = this.waterFraction;
+        copy.forestFraction = this.forestFraction;
+        copy.hazardFraction = this.hazardFraction;
+        copy.initialAgentEnergy = this.initialAgentEnergy;
+        copy.maxAgentEnergy = this.maxAgentEnergy;
+        copy.initialAgentHealth = this.initialAgentHealth;
+        copy.maxAgentHealth = this.maxAgentHealth;
+        copy.baseMetabolismCost = this.baseMetabolismCost;
+        copy.movementEnergyCost = this.movementEnergyCost;
+        copy.foodConsumptionAmount = this.foodConsumptionAmount;
+        copy.hazardDamage = this.hazardDamage;
+        copy.defaultPerceptionRadius = this.defaultPerceptionRadius;
+        copy.reproductionMinAge = this.reproductionMinAge;
+        copy.reproductionMinEnergy = this.reproductionMinEnergy;
+        copy.reproductionMinHealth = this.reproductionMinHealth;
+        copy.reproductionEnergyCost = this.reproductionEnergyCost;
+        copy.reproductionCooldownTicks = this.reproductionCooldownTicks;
+        copy.ticksPerSecond = this.ticksPerSecond;
+        copy.gameTheoryEnabled = this.gameTheoryEnabled;
+        copy.interactionRadius = this.interactionRadius;
+        copy.swarmEnabled = this.swarmEnabled;
+        copy.swarmResourceSharingEnabled = this.swarmResourceSharingEnabled;
+        copy.separationRadius = this.separationRadius;
+        copy.groupFormationRadius = this.groupFormationRadius;
+        copy.separationWeight = this.separationWeight;
+        copy.alignmentWeight = this.alignmentWeight;
+        copy.cohesionWeight = this.cohesionWeight;
+        copy.analyticsSampleInterval = this.analyticsSampleInterval;
+        copy.analyticsMaxHistory = this.analyticsMaxHistory;
+        copy.initialStrategyOverride = this.initialStrategyOverride;
+        return copy;
+    }
 
 }

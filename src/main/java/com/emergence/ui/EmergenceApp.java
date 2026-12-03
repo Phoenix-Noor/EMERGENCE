@@ -2,12 +2,17 @@ package com.emergence.ui;
 
 import com.emergence.agent.Agent;
 import com.emergence.agent.AgentTraits;
+import com.emergence.analytics.ExperimentPresets;
 import com.emergence.core.Simulation;
 import com.emergence.core.SimulationConfig;
 import com.emergence.core.SimulationEvent;
 import com.emergence.core.SimulationState;
 import com.emergence.decision.DecisionEngine;
 import com.emergence.decision.DecisionRecord;
+import com.emergence.game.StrategyType;
+import com.emergence.persistence.ConfigManager;
+import com.emergence.persistence.DatabaseManager;
+import com.emergence.persistence.EmergenceRepository;
 import com.emergence.world.Position;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -17,18 +22,32 @@ import javafx.scene.Scene;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Slider;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.Circle;
+import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.io.File;
+import java.net.URL;
+import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -38,9 +57,12 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Main JavaFX desktop application entry point for EMERGENCE.
+ * Main JavaFX desktop application entry point for EMERGENCE — Scientific Multi-Agent Laboratory.
  */
 public class EmergenceApp extends Application {
+
+    private static final Logger LOG = LoggerFactory.getLogger(EmergenceApp.class);
+    private static final String TRAIT_ASSIGNED = "Trait-Assigned";
 
     private Simulation simulation;
     private WorldRenderer renderer;
@@ -50,11 +72,43 @@ public class EmergenceApp extends Application {
     private ScheduledFuture<?> tickTask;
     private final Object simLock = new Object();
 
+    private DatabaseManager databaseManager;
+    private EmergenceRepository repository;
+
     private Long selectedAgentId;
     private double lastDragX;
     private double lastDragY;
 
-    // Status labels
+    // Main Tabs & Panels
+    private TabPane mainTabPane;
+    private Tab analyticsTab;
+    private AnalyticsDashboardPane analyticsDashboardPane;
+    private ExperimentLabPane experimentLabPane;
+    private DatabaseHistoryPane databaseHistoryPane;
+
+    // Toolbar controls
+    private TextField seedField;
+    private Slider speedSlider;
+    private Label speedValue;
+
+    // Parameter form controls
+    private TextField paramWidthField;
+    private TextField paramHeightField;
+    private TextField paramInitPopField;
+    private TextField paramMaxPopField;
+    private TextField paramFoodDensityField;
+    private TextField paramRegenRateField;
+    private TextField paramMaxResourceField;
+    private TextField paramMutRateField;
+    private TextField paramMutStrengthField;
+    private CheckBox paramEvolutionCheck;
+    private CheckBox paramSwarmCheck;
+    private CheckBox paramShareCheck;
+    private CheckBox paramGameCheck;
+    private ComboBox<String> paramStrategyCombo;
+    private ComboBox<ExperimentPresets.Preset> paramPresetCombo;
+
+    // Status labels & inspector
     private Label tickLabel;
     private Label popLabel;
     private Label resourceLabel;
@@ -62,13 +116,23 @@ public class EmergenceApp extends Application {
     private Label gameMetricsLabel;
     private Label swarmMetricsLabel;
     private Label socialMetricsLabel;
+    private Label evolutionMetricsLabel;
     private Label stateLabel;
     private Label inspectorLabel;
     private ListView<String> eventListView;
 
+    public EmergenceApp() {
+    }
+
+    public EmergenceApp(DatabaseManager customDatabaseManager) {
+        this.databaseManager = customDatabaseManager;
+    }
+
     @Override
     public void start(Stage stage) {
-        SimulationConfig config = new SimulationConfig();
+        initPersistence();
+
+        SimulationConfig config = ConfigManager.createDefaultSimulationConfig();
         simulation = new Simulation(config, new DecisionEngine());
         renderer = new WorldRenderer();
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -77,37 +141,91 @@ public class EmergenceApp extends Application {
             return t;
         });
 
-        BorderPane root = new BorderPane();
-        root.setStyle("-fx-background-color: #0f141b; -fx-font-family: 'Segoe UI', sans-serif;");
+        analyticsDashboardPane = new AnalyticsDashboardPane();
+        databaseHistoryPane = new DatabaseHistoryPane(repository, () -> simulation, simLock);
+        experimentLabPane = new ExperimentLabPane(repository, () -> {
+            if (databaseHistoryPane != null) {
+                databaseHistoryPane.refreshAll();
+            }
+        });
 
-        root.setTop(buildToolbar());
-        root.setCenter(buildWorldPane());
-        root.setRight(buildInspectorPane());
-        root.setBottom(buildStatusBar());
+        BorderPane simulationLabPane = new BorderPane();
+        simulationLabPane.setTop(buildToolbar(stage));
+        simulationLabPane.setCenter(buildSimulationCenter());
+        simulationLabPane.setBottom(buildStatusBar());
 
-        Scene scene = new Scene(root, 1280, 820);
-        stage.setTitle("EMERGENCE — Simple Rules. Complex Worlds.");
+        Tab simTab = new Tab("Simulation World", simulationLabPane);
+        simTab.setClosable(false);
+
+        analyticsTab = new Tab("Live Analytics Dashboard", analyticsDashboardPane);
+        analyticsTab.setClosable(false);
+
+        Tab expTab = new Tab("Experiment Lab", experimentLabPane);
+        expTab.setClosable(false);
+
+        Tab dbTab = new Tab("Database & History", databaseHistoryPane);
+        dbTab.setClosable(false);
+
+        mainTabPane = new TabPane(simTab, analyticsTab, expTab, dbTab);
+        mainTabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
+            if (newTab == analyticsTab) {
+                synchronized (simLock) {
+                    analyticsDashboardPane.refresh(simulation, true);
+                }
+            } else if (newTab == dbTab) {
+                databaseHistoryPane.refreshAll();
+            }
+        });
+
+        Scene scene = new Scene(mainTabPane, 1380, 860);
+        URL cssUrl = getClass().getResource("/styles/emergence-dark.css");
+        if (cssUrl != null) {
+            scene.getStylesheets().add(cssUrl.toExternalForm());
+        }
+
+        stage.setTitle("EMERGENCE — Multi-Agent Artificial Life Laboratory");
+        stage.setMinWidth(980);
+        stage.setMinHeight(640);
         stage.setScene(scene);
         stage.setOnCloseRequest(e -> shutdown());
         stage.show();
 
-        refreshUI();
+        syncParameterFormFromConfig(config);
+        refreshUI(true);
     }
 
-    private HBox buildToolbar() {
-        Button startBtn = styledButton("Start", "#1f6feb");
-        Button pauseBtn = styledButton("Pause", "#9e6a03");
-        Button stepBtn = styledButton("Step", "#2ea043");
-        Button resetBtn = styledButton("Reset", "#da3633");
+    private void initPersistence() {
+        if (databaseManager != null) {
+            repository = new EmergenceRepository(databaseManager);
+            return;
+        }
+        try {
+            Path dbPath = Path.of("emergence-lab.db");
+            databaseManager = new DatabaseManager(dbPath);
+            repository = new EmergenceRepository(databaseManager);
+        } catch (Exception ex) {
+            LOG.warn("Could not open file-based SQLite DB, falling back to in-memory DB: {}", ex.getMessage());
+            databaseManager = DatabaseManager.inMemory();
+            repository = new EmergenceRepository(databaseManager);
+        }
+    }
+
+    private VBox buildToolbar(Stage stage) {
+        Button startBtn = UiHelpers.styledButton("Start", "#1f6feb", "Start continuous simulation ticks");
+        Button pauseBtn = UiHelpers.styledButton("Pause", "#9e6a03", "Pause simulation execution");
+        Button resumeBtn = UiHelpers.styledButton("Resume", "#0969da", "Resume paused simulation");
+        Button stepBtn = UiHelpers.styledButton("Step", "#2ea043", "Advance simulation by exactly one discrete tick");
+        Button resetBtn = UiHelpers.styledButton("Reset", "#da3633", "Reinitialize world and reset session metrics");
 
         startBtn.setOnAction(e -> startLoop());
         pauseBtn.setOnAction(e -> pauseLoop());
+        resumeBtn.setOnAction(e -> resumeLoop());
         stepBtn.setOnAction(e -> {
             pauseLoop();
             synchronized (simLock) {
                 simulation.stepTick();
             }
-            refreshUI();
+            refreshUI(true);
         });
         resetBtn.setOnAction(e -> {
             pauseLoop();
@@ -116,13 +234,14 @@ public class EmergenceApp extends Application {
                 selectedAgentId = null;
             }
             renderer.resetView();
-            refreshUI();
+            refreshUI(true);
         });
 
-        Label speedTitle = styledLabel("Speed (TPS):");
-        Slider speedSlider = new Slider(1, 30, simulation.getConfig().getTicksPerSecond());
-        speedSlider.setPrefWidth(130);
-        Label speedValue = styledLabel(String.valueOf((int) speedSlider.getValue()));
+        Label speedTitle = UiHelpers.styledLabel("Speed (TPS):");
+        speedSlider = new Slider(1, 30, simulation.getConfig().getTicksPerSecond());
+        speedSlider.setPrefWidth(120);
+        UiHelpers.attachTooltip(speedSlider, "Simulation target speed in ticks per second (1 - 30)");
+        speedValue = UiHelpers.styledLabel(String.valueOf((int) speedSlider.getValue()));
         speedSlider.valueProperty().addListener((obs, oldV, newV) -> {
             int tps = Math.max(1, newV.intValue());
             speedValue.setText(String.valueOf(tps));
@@ -134,51 +253,73 @@ public class EmergenceApp extends Application {
             }
         });
 
-        Label seedTitle = styledLabel("Seed:");
-        TextField seedField = new TextField(String.valueOf(simulation.getConfig().getRandomSeed()));
-        seedField.setPrefWidth(80);
-        seedField.setStyle("-fx-background-color: #161b22; -fx-text-fill: #e6edf3; -fx-border-color: #30363d;");
-        Button applySeedBtn = styledButton("Apply", "#30363d");
-        applySeedBtn.setOnAction(e -> {
-            try {
-                long newSeed = Long.parseLong(seedField.getText().trim());
-                pauseLoop();
-                synchronized (simLock) {
-                    simulation.getConfig().setRandomSeed(newSeed);
-                    simulation.reset();
-                    selectedAgentId = null;
-                }
-                refreshUI();
-            } catch (NumberFormatException ignored) {
-                seedField.setText(String.valueOf(simulation.getConfig().getRandomSeed()));
+        Label seedTitle = UiHelpers.styledLabel("Seed:");
+        seedField = UiHelpers.darkField(String.valueOf(simulation.getConfig().getRandomSeed()), 76,
+                "Deterministic RNG seed controlling terrain, spawns, and evolution");
+        Button applySeedBtn = UiHelpers.styledButton("Apply", "#30363d", "Apply seed and reset world");
+        applySeedBtn.setOnAction(e -> applySeedFromField());
+
+        Button saveSessionBtn = UiHelpers.styledButton("Save Session", "#8957e5", "Save current simulation session and metrics to SQLite");
+        saveSessionBtn.setOnAction(e -> {
+            String sid = databaseHistoryPane.saveCurrentSimulationSession();
+            if (sid != null) {
+                LOG.info("Saved simulation session {} to SQLite", sid);
             }
         });
 
-        CheckBox terrainLayer = layerCheck("Terrain", true, v -> { renderer.setShowTerrain(v); refreshUI(); });
-        CheckBox resourceLayer = layerCheck("Resources", true, v -> { renderer.setShowResources(v); refreshUI(); });
-        CheckBox groupLayer = layerCheck("Groups", true, v -> { renderer.setShowGroups(v); refreshUI(); });
-        CheckBox socialLayer = layerCheck("Social", true, v -> { renderer.setShowSocial(v); refreshUI(); });
-        CheckBox agentLayer = layerCheck("Agents", true, v -> { renderer.setShowAgents(v); refreshUI(); });
+        Button exportJsonBtn = UiHelpers.styledButton("Export JSON", "#30363d", "Export current simulation configuration to JSON");
+        exportJsonBtn.setOnAction(e -> handleExportConfig(stage));
+        Button importJsonBtn = UiHelpers.styledButton("Import JSON", "#30363d", "Import simulation configuration from JSON and reset world");
+        importJsonBtn.setOnAction(e -> handleImportConfig(stage));
 
-        HBox bar = new HBox(10,
-                startBtn, pauseBtn, stepBtn, resetBtn,
+        HBox row1 = new HBox(8,
+                startBtn, pauseBtn, resumeBtn, stepBtn, resetBtn,
                 new Separator(),
                 speedTitle, speedSlider, speedValue,
                 new Separator(),
                 seedTitle, seedField, applySeedBtn,
                 new Separator(),
-                terrainLayer, resourceLayer, groupLayer, socialLayer, agentLayer
+                saveSessionBtn, exportJsonBtn, importJsonBtn
         );
-        bar.setAlignment(Pos.CENTER_LEFT);
-        bar.setPadding(new Insets(10, 14, 10, 14));
-        bar.setStyle("-fx-background-color: #161b22; -fx-border-color: #30363d; -fx-border-width: 0 0 1 0;");
-        return bar;
+        row1.setAlignment(Pos.CENTER_LEFT);
+
+        CheckBox terrainLayer = UiHelpers.layerCheck("Terrain", true, "Show grassland, forest, water, and hazard terrain", v -> { renderer.setShowTerrain(v); renderCanvas(); });
+        CheckBox resourceLayer = UiHelpers.layerCheck("Resources", true, "Show renewable food cells", v -> { renderer.setShowResources(v); renderCanvas(); });
+        CheckBox groupLayer = UiHelpers.layerCheck("Groups", true, "Show emergent swarm groups and centroids", v -> { renderer.setShowGroups(v); renderCanvas(); });
+        CheckBox socialLayer = UiHelpers.layerCheck("Social", true, "Show directed trust links (green=high, red=low)", v -> { renderer.setShowSocial(v); renderCanvas(); });
+        CheckBox agentLayer = UiHelpers.layerCheck("Agents", true, "Show autonomous agents", v -> { renderer.setShowAgents(v); renderCanvas(); });
+        CheckBox strategyColorLayer = UiHelpers.layerCheck("Strategy Colors", true, "Color agents by Prisoner's Dilemma strategy (unchecked = energy gradient)", v -> { renderer.setColorByStrategy(v); renderCanvas(); });
+        Button resetViewBtn = UiHelpers.styledButton("Reset Zoom", "#30363d", "Reset canvas pan and zoom");
+        resetViewBtn.setOnAction(e -> { renderer.resetView(); renderCanvas(); });
+
+        HBox row2 = new HBox(12,
+                UiHelpers.sectionHeader("LAYERS:"),
+                terrainLayer, resourceLayer, groupLayer, socialLayer, agentLayer, strategyColorLayer,
+                new Separator(),
+                resetViewBtn
+        );
+        row2.setAlignment(Pos.CENTER_LEFT);
+
+        VBox toolbar = new VBox(6, row1, row2);
+        toolbar.getStyleClass().add("toolbar-bar");
+        toolbar.setPadding(new Insets(8, 12, 8, 12));
+        return toolbar;
+    }
+
+    private SplitPane buildSimulationCenter() {
+        BorderPane worldArea = new BorderPane();
+        worldArea.setCenter(buildWorldPane());
+        worldArea.setBottom(buildLegendBar());
+
+        SplitPane split = new SplitPane(worldArea, buildRightSidebar());
+        split.setDividerPositions(0.73);
+        return split;
     }
 
     private StackPane buildWorldPane() {
         StackPane container = new StackPane();
         container.setStyle("-fx-background-color: #0d1117;");
-        worldCanvas = new Canvas(800, 700);
+        worldCanvas = new Canvas(800, 640);
 
         container.widthProperty().addListener((obs, o, n) -> {
             worldCanvas.setWidth(Math.max(100, n.doubleValue()));
@@ -220,7 +361,7 @@ public class EmergenceApp extends Application {
                                 .orElse(null);
                     }
                 }
-                refreshUI();
+                refreshUI(false);
             }
         });
 
@@ -228,50 +369,293 @@ public class EmergenceApp extends Application {
         return container;
     }
 
-    private VBox buildInspectorPane() {
-        Label title = new Label("AGENT INSPECTOR");
-        title.setStyle("-fx-text-fill: #8b949e; -fx-font-weight: bold; -fx-font-size: 12px;");
+    private FlowPane buildLegendBar() {
+        FlowPane legend = new FlowPane(12, 4);
+        legend.setPadding(new Insets(5, 10, 5, 10));
+        legend.setStyle("-fx-background-color: #161b22; -fx-border-color: #30363d; -fx-border-width: 1 0 0 0;");
+        legend.getChildren().add(UiHelpers.sectionHeader("LEGEND:"));
+        for (StrategyType st : StrategyType.values()) {
+            Circle dot = new Circle(4.5, WorldRenderer.colorForStrategy(st));
+            Label lbl = new Label(st.getDisplayName());
+            lbl.setStyle("-fx-font-size: 10px; -fx-text-fill: #8b949e;");
+            HBox item = new HBox(4, dot, lbl);
+            item.setAlignment(Pos.CENTER_LEFT);
+            legend.getChildren().add(item);
+        }
+        Label hint = new Label("| Scroll=Zoom  Drag=Pan  Click=Inspect Agent");
+        hint.setStyle("-fx-font-size: 10px; -fx-text-fill: #6e7681;");
+        legend.getChildren().add(hint);
+        return legend;
+    }
 
+    private TabPane buildRightSidebar() {
         inspectorLabel = new Label("Click an agent on the grid to inspect its state and traits.");
         inspectorLabel.setWrapText(true);
         inspectorLabel.setStyle("-fx-text-fill: #e6edf3; -fx-font-size: 12px; -fx-font-family: 'Consolas', monospace;");
-
-        Label eventsTitle = new Label("RECENT EVENTS");
-        eventsTitle.setStyle("-fx-text-fill: #8b949e; -fx-font-weight: bold; -fx-font-size: 12px;");
 
         eventListView = new ListView<>();
         eventListView.setStyle("-fx-control-inner-background: #0d1117; -fx-text-fill: #c9d1d9; -fx-font-size: 11px;");
         VBox.setVgrow(eventListView, Priority.ALWAYS);
 
-        VBox panel = new VBox(10, title, inspectorLabel, new Separator(), eventsTitle, eventListView);
-        panel.setPrefWidth(310);
-        panel.setPadding(new Insets(12));
-        panel.setStyle("-fx-background-color: #161b22; -fx-border-color: #30363d; -fx-border-width: 0 0 0 1;");
-        return panel;
+        VBox inspectorPanel = new VBox(8,
+                UiHelpers.sectionHeader("AGENT INSPECTOR"),
+                inspectorLabel,
+                new Separator(),
+                UiHelpers.sectionHeader("RECENT EVENTS"),
+                eventListView
+        );
+        inspectorPanel.setPadding(new Insets(10));
+        inspectorPanel.setStyle("-fx-background-color: #161b22;");
+
+        Tab inspectorTab = new Tab("Inspector & Events", inspectorPanel);
+        inspectorTab.setClosable(false);
+
+        Tab paramsTab = new Tab("Parameters & Presets", buildParametersPanel());
+        paramsTab.setClosable(false);
+
+        TabPane sidebarTabs = new TabPane(inspectorTab, paramsTab);
+        sidebarTabs.setMinWidth(310);
+        sidebarTabs.setPrefWidth(340);
+        return sidebarTabs;
     }
 
-    private HBox buildStatusBar() {
-        tickLabel = styledLabel("Tick: 0");
-        popLabel = styledLabel("Population: 0");
-        resourceLabel = styledLabel("Resources: 0.0");
-        birthsDeathsLabel = styledLabel("Births: 0 | Deaths: 0");
-        gameMetricsLabel = styledLabel("Coop: 0.0% | Avg Payoff: 0.00");
-        swarmMetricsLabel = styledLabel("Groups: 0 | Avg Size: 0.0");
-        socialMetricsLabel = styledLabel("Edges: 0 | Trust: 0.50");
-        stateLabel = styledLabel("State: IDLE");
+    private ScrollPane buildParametersPanel() {
+        paramPresetCombo = new ComboBox<>();
+        paramPresetCombo.getItems().setAll(ExperimentPresets.all());
+        paramPresetCombo.getSelectionModel().selectFirst();
+        Button loadPresetBtn = UiHelpers.styledButton("Load", "#30363d", "Load preset parameters into simulation config form");
+        loadPresetBtn.setOnAction(e -> {
+            ExperimentPresets.Preset p = paramPresetCombo.getValue();
+            if (p != null) {
+                syncParameterFormFromConfig(p.copyConfig().getBaseConfig());
+            }
+        });
 
-        HBox status = new HBox(18, stateLabel, tickLabel, popLabel, resourceLabel, birthsDeathsLabel, gameMetricsLabel, swarmMetricsLabel, socialMetricsLabel);
-        status.setPadding(new Insets(8, 14, 8, 14));
-        status.setStyle("-fx-background-color: #161b22; -fx-border-color: #30363d; -fx-border-width: 1 0 0 0;");
+        paramWidthField = UiHelpers.darkField("100", 70, "World grid width (> 0)");
+        paramHeightField = UiHelpers.darkField("100", 70, "World grid height (> 0)");
+        paramInitPopField = UiHelpers.darkField("100", 70, "Initial living agents");
+        paramMaxPopField = UiHelpers.darkField("400", 70, "Maximum population cap");
+        paramFoodDensityField = UiHelpers.darkField("0.18", 70, "Initial food cell fraction [0.0 - 1.0]");
+        paramRegenRateField = UiHelpers.darkField("0.35", 70, "Per-tick food regeneration rate (>= 0)");
+        paramMaxResourceField = UiHelpers.darkField("25.0", 70, "Maximum food per cell (> 0)");
+        paramMutRateField = UiHelpers.darkField("0.25", 70, "Genetic trait mutation probability [0.0 - 1.0]");
+        paramMutStrengthField = UiHelpers.darkField("0.10", 70, "Maximum mutation delta (>= 0)");
+
+        paramEvolutionCheck = new CheckBox("Evolution & Inheritance");
+        paramSwarmCheck = new CheckBox("Swarm Flocking");
+        paramShareCheck = new CheckBox("Swarm Resource Sharing");
+        paramGameCheck = new CheckBox("Game Theory Interactions");
+
+        paramStrategyCombo = new ComboBox<>();
+        paramStrategyCombo.getItems().add(TRAIT_ASSIGNED);
+        for (StrategyType st : StrategyType.values()) {
+            paramStrategyCombo.getItems().add(st.name());
+        }
+        paramStrategyCombo.getSelectionModel().selectFirst();
+
+        GridPane grid = new GridPane();
+        grid.setHgap(8);
+        grid.setVgap(7);
+        int r = 0;
+        grid.add(UiHelpers.styledLabel("Preset:"), 0, r);
+        grid.add(new HBox(6, paramPresetCombo, loadPresetBtn), 1, r++);
+        grid.add(UiHelpers.styledLabel("Width x Height:"), 0, r);
+        grid.add(new HBox(6, paramWidthField, UiHelpers.styledLabel("x"), paramHeightField), 1, r++);
+        grid.add(UiHelpers.styledLabel("Pop (Init / Max):"), 0, r);
+        grid.add(new HBox(6, paramInitPopField, UiHelpers.styledLabel("/"), paramMaxPopField), 1, r++);
+        grid.add(UiHelpers.styledLabel("Food Density:"), 0, r);
+        grid.add(paramFoodDensityField, 1, r++);
+        grid.add(UiHelpers.styledLabel("Regen / Max Cell:"), 0, r);
+        grid.add(new HBox(6, paramRegenRateField, UiHelpers.styledLabel("/"), paramMaxResourceField), 1, r++);
+        grid.add(UiHelpers.styledLabel("Mutation (R / S):"), 0, r);
+        grid.add(new HBox(6, paramMutRateField, UiHelpers.styledLabel("/"), paramMutStrengthField), 1, r++);
+        grid.add(UiHelpers.styledLabel("Initial Strategy:"), 0, r);
+        grid.add(paramStrategyCombo, 1, r);
+
+        Button applyBtn = UiHelpers.styledButton("Apply & Reset World", "#2ea043", "Validate parameters and restart simulation with updated config");
+        applyBtn.setOnAction(e -> applyParametersFromForm());
+
+        Button defaultsBtn = UiHelpers.styledButton("Restore Defaults", "#30363d", "Reset parameters back to default EMERGENCE values");
+        defaultsBtn.setOnAction(e -> applySimulationConfig(ConfigManager.createDefaultSimulationConfig()));
+
+        VBox box = new VBox(10,
+                UiHelpers.sectionHeader("SIMULATION PARAMETERS"),
+                grid,
+                paramEvolutionCheck,
+                paramSwarmCheck,
+                paramShareCheck,
+                paramGameCheck,
+                new HBox(8, applyBtn, defaultsBtn)
+        );
+        box.setPadding(new Insets(10));
+        box.setStyle("-fx-background-color: #161b22;");
+
+        ScrollPane scroll = new ScrollPane(box);
+        scroll.setFitToWidth(true);
+        return scroll;
+    }
+
+    private FlowPane buildStatusBar() {
+        tickLabel = UiHelpers.styledLabel("Tick: 0");
+        popLabel = UiHelpers.styledLabel("Population: 0");
+        resourceLabel = UiHelpers.styledLabel("Resources: 0.0");
+        birthsDeathsLabel = UiHelpers.styledLabel("Births: 0 | Deaths: 0");
+        gameMetricsLabel = UiHelpers.styledLabel("Coop: 0.0% | Avg Payoff: 0.00");
+        swarmMetricsLabel = UiHelpers.styledLabel("Groups: 0 | Avg Size: 0.0");
+        socialMetricsLabel = UiHelpers.styledLabel("Edges: 0 | Trust: 0.50");
+        evolutionMetricsLabel = UiHelpers.styledLabel("MaxGen: 1 | Div: 0.000");
+        stateLabel = UiHelpers.styledLabel("State: IDLE");
+
+        FlowPane status = new FlowPane(16, 4,
+                stateLabel, tickLabel, popLabel, resourceLabel,
+                birthsDeathsLabel, gameMetricsLabel, swarmMetricsLabel,
+                socialMetricsLabel, evolutionMetricsLabel
+        );
+        status.getStyleClass().add("status-bar");
+        status.setPadding(new Insets(7, 12, 7, 12));
         return status;
     }
 
+    private void applySeedFromField() {
+        try {
+            long newSeed = Long.parseLong(seedField.getText().trim());
+            pauseLoop();
+            synchronized (simLock) {
+                simulation.getConfig().setRandomSeed(newSeed);
+                simulation.reset();
+                selectedAgentId = null;
+            }
+            refreshUI(true);
+        } catch (NumberFormatException ex) {
+            seedField.setText(String.valueOf(simulation.getConfig().getRandomSeed()));
+            UiHelpers.showError("Invalid Seed", "Seed must be a valid 64-bit integer.");
+        }
+    }
+
+    private void applyParametersFromForm() {
+        try {
+            SimulationConfig updated = simulation.getConfig().copy();
+            updated.setWorldWidth(Integer.parseInt(paramWidthField.getText().trim()));
+            updated.setWorldHeight(Integer.parseInt(paramHeightField.getText().trim()));
+            updated.setInitialPopulation(Integer.parseInt(paramInitPopField.getText().trim()));
+            updated.setMaxPopulation(Integer.parseInt(paramMaxPopField.getText().trim()));
+            updated.setInitialFoodCellDensity(Double.parseDouble(paramFoodDensityField.getText().trim()));
+            updated.setResourceRegenerationRate(Double.parseDouble(paramRegenRateField.getText().trim()));
+            updated.setMaxCellResource(Double.parseDouble(paramMaxResourceField.getText().trim()));
+            updated.setMutationRate(Double.parseDouble(paramMutRateField.getText().trim()));
+            updated.setMutationStrength(Double.parseDouble(paramMutStrengthField.getText().trim()));
+            updated.setEvolutionEnabled(paramEvolutionCheck.isSelected());
+            updated.setSwarmEnabled(paramSwarmCheck.isSelected());
+            updated.setSwarmResourceSharingEnabled(paramShareCheck.isSelected());
+            updated.setGameTheoryEnabled(paramGameCheck.isSelected());
+
+            String strat = paramStrategyCombo.getValue();
+            updated.setInitialStrategyOverride(
+                    (strat == null || TRAIT_ASSIGNED.equals(strat)) ? null : StrategyType.valueOf(strat)
+            );
+            updated.validate();
+            applySimulationConfig(updated);
+        } catch (IllegalArgumentException ex) {
+            UiHelpers.showError("Invalid Parameter", ex.getMessage());
+        }
+    }
+
+    public void applySimulationConfig(SimulationConfig newConfig) {
+        newConfig.validate();
+        pauseLoop();
+        synchronized (simLock) {
+            simulation = new Simulation(newConfig.copy(), new DecisionEngine());
+            selectedAgentId = null;
+        }
+        syncParameterFormFromConfig(newConfig);
+        renderer.resetView();
+        refreshUI(true);
+    }
+
+    private void syncParameterFormFromConfig(SimulationConfig cfg) {
+        if (seedField != null) {
+            seedField.setText(String.valueOf(cfg.getRandomSeed()));
+        }
+        if (speedSlider != null) {
+            speedSlider.setValue(cfg.getTicksPerSecond());
+            speedValue.setText(String.valueOf(cfg.getTicksPerSecond()));
+        }
+        if (paramWidthField == null) {
+            return;
+        }
+        paramWidthField.setText(String.valueOf(cfg.getWorldWidth()));
+        paramHeightField.setText(String.valueOf(cfg.getWorldHeight()));
+        paramInitPopField.setText(String.valueOf(cfg.getInitialPopulation()));
+        paramMaxPopField.setText(String.valueOf(cfg.getMaxPopulation()));
+        paramFoodDensityField.setText(String.format(Locale.US, "%.2f", cfg.getInitialFoodCellDensity()));
+        paramRegenRateField.setText(String.format(Locale.US, "%.2f", cfg.getResourceRegenerationRate()));
+        paramMaxResourceField.setText(String.format(Locale.US, "%.1f", cfg.getMaxCellResource()));
+        paramMutRateField.setText(String.format(Locale.US, "%.2f", cfg.getMutationRate()));
+        paramMutStrengthField.setText(String.format(Locale.US, "%.2f", cfg.getMutationStrength()));
+        paramEvolutionCheck.setSelected(cfg.isEvolutionEnabled());
+        paramSwarmCheck.setSelected(cfg.isSwarmEnabled());
+        paramShareCheck.setSelected(cfg.isSwarmResourceSharingEnabled());
+        paramGameCheck.setSelected(cfg.isGameTheoryEnabled());
+        paramStrategyCombo.setValue(cfg.getInitialStrategyOverride() != null
+                ? cfg.getInitialStrategyOverride().name()
+                : TRAIT_ASSIGNED);
+    }
+
+    private void handleExportConfig(Stage stage) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Export Simulation Configuration (JSON)");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("JSON Files", "*.json"));
+        chooser.setInitialFileName("emergence-config.json");
+        File file = chooser.showSaveDialog(stage);
+        if (file == null) return;
+        try {
+            SimulationConfig snapshot;
+            synchronized (simLock) {
+                snapshot = simulation.getConfig().copy();
+            }
+            ConfigManager.exportSimulationConfig(snapshot, file.toPath());
+            UiHelpers.showInfo("Configuration Exported", "Saved configuration to:\n" + file.getAbsolutePath());
+        } catch (Exception ex) {
+            UiHelpers.showError("Export Failed", ex.getMessage());
+        }
+    }
+
+    private void handleImportConfig(Stage stage) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Import Simulation Configuration (JSON)");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("JSON Files", "*.json"));
+        File file = chooser.showOpenDialog(stage);
+        if (file == null) return;
+        try {
+            SimulationConfig imported = ConfigManager.importSimulationConfig(file.toPath());
+            applySimulationConfig(imported);
+            UiHelpers.showInfo("Configuration Imported", "Applied configuration from:\n" + file.getName());
+        } catch (Exception ex) {
+            UiHelpers.showError("Invalid Configuration File", ex.getMessage());
+        }
+    }
+
     private void startLoop() {
+        scheduleTickLoop(false);
+    }
+
+    private void resumeLoop() {
+        scheduleTickLoop(true);
+    }
+
+    private void scheduleTickLoop(boolean resumeOnly) {
         if (tickTask != null && !tickTask.isCancelled()) {
             tickTask.cancel(false);
         }
         synchronized (simLock) {
-            simulation.start();
+            if (resumeOnly) {
+                simulation.resume();
+                if (simulation.getState() == SimulationState.IDLE) {
+                    simulation.start();
+                }
+            } else {
+                simulation.start();
+            }
         }
         long periodMs = Math.max(10L, 1000L / simulation.getConfig().getTicksPerSecond());
         tickTask = executor.scheduleAtFixedRate(() -> {
@@ -280,7 +664,7 @@ public class EmergenceApp extends Application {
                     simulation.stepTick();
                 }
             }
-            Platform.runLater(this::refreshUI);
+            Platform.runLater(() -> refreshUI(false));
         }, 0, periodMs, TimeUnit.MILLISECONDS);
     }
 
@@ -291,10 +675,10 @@ public class EmergenceApp extends Application {
         synchronized (simLock) {
             simulation.pause();
         }
-        refreshUI();
+        refreshUI(false);
     }
 
-    private void refreshUI() {
+    private void refreshUI(boolean forceDashboardRefresh) {
         renderCanvas();
         synchronized (simLock) {
             var ctx = simulation.getContext();
@@ -303,6 +687,7 @@ public class EmergenceApp extends Application {
             popLabel.setText("Population: " + ctx.getLivingPopulationCount());
             resourceLabel.setText(String.format(Locale.US, "Resources: %.1f", ctx.getWorld().getTotalResources()));
             birthsDeathsLabel.setText("Births: " + ctx.getTotalBirths() + " | Deaths: " + ctx.getTotalDeaths());
+
             var gameEngine = simulation.getGameTheoryEngine();
             gameMetricsLabel.setText(String.format(Locale.US, "Coop: %.1f%% | Avg Payoff: %.2f",
                     gameEngine.getCooperationFrequency() * 100.0,
@@ -313,52 +698,64 @@ public class EmergenceApp extends Application {
             var sn = simulation.getSocialNetwork();
             socialMetricsLabel.setText(String.format(Locale.US, "Edges: %d | Trust: %.2f",
                     sn.getTotalEdgeCount(), sn.getAverageTrust()));
+            var ev = simulation.getEvolutionEngine();
+            evolutionMetricsLabel.setText(String.format(Locale.US, "MaxGen: %d | Div: %.3f",
+                    ev.getMaxGeneration(), ev.getTraitDiversity()));
 
-            if (selectedAgentId != null) {
-                Agent selected = ctx.getAgents().stream()
-                        .filter(a -> a.getId() == selectedAgentId)
-                        .findFirst()
-                        .orElse(null);
-                if (selected != null) {
-                    AgentTraits t = selected.getTraits();
-                    DecisionRecord dr = selected.getLastDecision();
-                    String decisionInfo = dr == null ? "None" : String.format(Locale.US,
-                            "%s (U=%.2f)\nReason: %s",
-                            dr.selectedAction(), dr.selectedUtility(), dr.reason());
-                    int connCount = sn.getOutgoingRelationships(selected.getId()).size();
-                    double rep = sn.getReputation(selected.getId());
-                    inspectorLabel.setText(String.format(Locale.US,
-                            "ID: #%d (Gen %d) | Group: %s\nPos: (%d, %d)\nState: %s\nStrategy: %s\nAction: %s\nAge: %d\nEnergy: %.1f / %.1f\nHealth: %.1f / %.1f\n"
-                                    + "--- Traits ---\nAggression:  %.2f\nCooperation: %.2f\nSociability: %.2f\nExploration: %.2f\nRisk Tol.:   %.2f\nTrust Prop.: %.2f\n"
-                                    + "--- Social ---\nReputation: %.2f | Links: %d | Msgs: %d\n"
-                                    + "--- Decision ---\n%s",
-                            selected.getId(), selected.getGeneration(),
-                            selected.getGroupId() > 0 ? "#" + selected.getGroupId() : "None",
-                            selected.getPosition().x(), selected.getPosition().y(),
-                            selected.getState(), selected.getStrategyType().getDisplayName(),
-                            selected.getLastActionName(),
-                            selected.getAge(), selected.getEnergy(), selected.getMaxEnergy(),
-                            selected.getHealth(), selected.getMaxHealth(),
-                            t.aggression(), t.cooperation(), t.sociability(),
-                            t.exploration(), t.riskTolerance(), t.trustPropensity(),
-                            rep, connCount, selected.getMemory().getMessagesReceived(),
-                            decisionInfo
-                    ));
-                } else {
-                    inspectorLabel.setText("Selected agent #" + selectedAgentId + " is no longer active.");
-                }
-            } else {
-                inspectorLabel.setText("Click an agent on the grid to inspect its state and traits.");
-            }
+            updateInspector(ctx, sn);
 
             List<SimulationEvent> events = ctx.getEventBus().getRecentEvents();
             int startIdx = Math.max(0, events.size() - 25);
             eventListView.getItems().setAll(
                     events.subList(startIdx, events.size()).stream()
-                            .map(ev -> String.format("[T%d] %s: %s", ev.tick(), ev.category(), ev.message()))
+                            .map(e -> String.format("[T%d] %s: %s", e.tick(), e.category(), e.message()))
                             .toList()
             );
+
+            if (mainTabPane != null && (forceDashboardRefresh || mainTabPane.getSelectionModel().getSelectedItem() == analyticsTab)) {
+                analyticsDashboardPane.refresh(simulation, forceDashboardRefresh);
+            }
         }
+    }
+
+    private void updateInspector(com.emergence.core.SimulationContext ctx, com.emergence.social.SocialNetwork sn) {
+        if (selectedAgentId == null) {
+            inspectorLabel.setText("Click an agent on the grid to inspect its state and traits.");
+            return;
+        }
+        Agent selected = ctx.getAgents().stream()
+                .filter(a -> a.getId() == selectedAgentId)
+                .findFirst()
+                .orElse(null);
+        if (selected == null) {
+            inspectorLabel.setText("Selected agent #" + selectedAgentId + " is no longer active.");
+            return;
+        }
+        AgentTraits t = selected.getTraits();
+        DecisionRecord dr = selected.getLastDecision();
+        String decisionInfo = dr == null ? "None" : String.format(Locale.US,
+                "%s (U=%.2f)%nReason: %s",
+                dr.selectedAction(), dr.selectedUtility(), dr.reason());
+        int connCount = sn.getOutgoingRelationships(selected.getId()).size();
+        double rep = sn.getReputation(selected.getId());
+        inspectorLabel.setText(String.format(Locale.US,
+                "ID: #%d (Gen %d | Parent #%d | Kids: %d)%nGroup: %s | Pos: (%d, %d)%nState: %s%nStrategy: %s%nAction: %s | Age: %d%nEnergy: %.1f / %.1f%nHealth: %.1f / %.1f%n"
+                        + "--- Traits ---%nAggression:  %.2f | Coop:  %.2f%nSociability: %.2f | Expl:  %.2f%nRisk Tol.:   %.2f | Trust: %.2f%n"
+                        + "--- Social ---%nReputation: %.2f | Links: %d | Msgs: %d%n"
+                        + "--- Decision ---%n%s",
+                selected.getId(), selected.getGeneration(), selected.getParentId(), selected.getOffspringCount(),
+                selected.getGroupId() > 0 ? "#" + selected.getGroupId() : "None",
+                selected.getPosition().x(), selected.getPosition().y(),
+                selected.getState(), selected.getStrategyType().getDisplayName(),
+                selected.getLastActionName(), selected.getAge(),
+                selected.getEnergy(), selected.getMaxEnergy(),
+                selected.getHealth(), selected.getMaxHealth(),
+                t.aggression(), t.cooperation(),
+                t.sociability(), t.exploration(),
+                t.riskTolerance(), t.trustPropensity(),
+                rep, connCount, selected.getMemory().getMessagesReceived(),
+                decisionInfo
+        ));
     }
 
     private void renderCanvas() {
@@ -367,36 +764,46 @@ public class EmergenceApp extends Application {
         }
     }
 
-    private void shutdown() {
+    public Simulation getSimulation() {
+        synchronized (simLock) {
+            return simulation;
+        }
+    }
+
+    public AnalyticsDashboardPane getAnalyticsDashboardPane() {
+        return analyticsDashboardPane;
+    }
+
+    public ExperimentLabPane getExperimentLabPane() {
+        return experimentLabPane;
+    }
+
+    public DatabaseHistoryPane getDatabaseHistoryPane() {
+        return databaseHistoryPane;
+    }
+
+    public TabPane getMainTabPane() {
+        return mainTabPane;
+    }
+
+    public void shutdown() {
         if (tickTask != null) {
             tickTask.cancel(true);
         }
         if (executor != null) {
             executor.shutdownNow();
         }
-        synchronized (simLock) {
-            simulation.stop();
+        if (experimentLabPane != null) {
+            experimentLabPane.shutdown();
         }
-    }
-
-    private static Button styledButton(String text, String bgHex) {
-        Button btn = new Button(text);
-        btn.setStyle("-fx-background-color: " + bgHex + "; -fx-text-fill: white; -fx-font-weight: bold; -fx-cursor: hand;");
-        return btn;
-    }
-
-    private static Label styledLabel(String text) {
-        Label lbl = new Label(text);
-        lbl.setStyle("-fx-text-fill: #c9d1d9; -fx-font-size: 12px;");
-        return lbl;
-    }
-
-    private static CheckBox layerCheck(String text, boolean initial, java.util.function.Consumer<Boolean> onToggle) {
-        CheckBox cb = new CheckBox(text);
-        cb.setSelected(initial);
-        cb.setStyle("-fx-text-fill: #c9d1d9; -fx-font-size: 12px;");
-        cb.selectedProperty().addListener((obs, o, n) -> onToggle.accept(n));
-        return cb;
+        synchronized (simLock) {
+            if (simulation != null) {
+                simulation.stop();
+            }
+        }
+        if (databaseManager != null) {
+            databaseManager.close();
+        }
     }
 
     public static void main(String[] args) {

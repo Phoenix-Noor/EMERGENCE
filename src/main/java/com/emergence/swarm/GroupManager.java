@@ -22,11 +22,15 @@ public final class GroupManager implements SimulationModule {
 
     private final Map<Long, AgentGroup> groups = new LinkedHashMap<>();
     private long nextGroupId = 1L;
+    private long totalGroupsFormed = 0L;
+    private long totalGroupsDissolved = 0L;
 
     @Override
     public void initialize(SimulationContext context) {
         groups.clear();
         nextGroupId = 1L;
+        totalGroupsFormed = 0L;
+        totalGroupsDissolved = 0L;
     }
 
     @Override
@@ -72,6 +76,7 @@ public final class GroupManager implements SimulationModule {
                     group.removeMember(remaining);
                 }
                 groupIt.remove();
+                totalGroupsDissolved++;
             } else {
                 recomputeCentroidAndCohesion(group, aliveById);
             }
@@ -103,6 +108,7 @@ public final class GroupManager implements SimulationModule {
                     partner.setGroupId(created.getId());
                     recomputeCentroidAndCohesion(created, aliveById);
                     groups.put(created.getId(), created);
+                    totalGroupsFormed++;
                 }
             }
         }
@@ -205,6 +211,14 @@ public final class GroupManager implements SimulationModule {
 
     public int getGroupCount() {
         return groups.size();
+    }
+
+    public long getTotalGroupsFormed() {
+        return totalGroupsFormed;
+    }
+
+    public long getTotalGroupsDissolved() {
+        return totalGroupsDissolved;
     }
 
     public double getAverageGroupSize() {

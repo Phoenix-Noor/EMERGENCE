@@ -35,16 +35,18 @@ class Phase1UiVerificationTest {
             latch.countDown();
         }
         assertTrue(latch.await(10, TimeUnit.SECONDS), "JavaFX toolkit failed to start");
+        Platform.setImplicitExit(false);
     }
 
     @AfterAll
     static void exitJavaFx() {
-        Platform.setImplicitExit(true);
+        Platform.setImplicitExit(false);
     }
 
     @Test
     void verifyAllPhase1UiControlsAndOutputs() throws Exception {
         AtomicReference<Stage> stageRef = new AtomicReference<>();
+        AtomicReference<EmergenceApp> appRef = new AtomicReference<>();
         CountDownLatch startLatch = new CountDownLatch(1);
 
         Platform.runLater(() -> {
@@ -52,6 +54,7 @@ class Phase1UiVerificationTest {
             EmergenceApp app = new EmergenceApp();
             app.start(stage);
             stageRef.set(stage);
+            appRef.set(app);
             startLatch.countDown();
         });
         assertTrue(startLatch.await(10, TimeUnit.SECONDS), "EmergenceApp failed to start");
@@ -134,7 +137,10 @@ class Phase1UiVerificationTest {
         assertEquals("Tick: 0", tickLabel.getText());
         assertTrue(stage.isShowing());
 
-        runOnFxAndWait(stage::close);
+        runOnFxAndWait(() -> {
+            appRef.get().shutdown();
+            stage.close();
+        });
     }
 
     private static void runOnFxAndWait(Runnable action) throws Exception {

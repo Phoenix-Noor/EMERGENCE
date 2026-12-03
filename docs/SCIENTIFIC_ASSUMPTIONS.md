@@ -1,7 +1,9 @@
 # EMERGENCE — Scientific Assumptions & Limitations
 
-1. **Bounded Perception:** Agents only observe cells and agents within their `perceptionRadius`, never the entire world state.
-2. **Simplified Traits:** Behavioural traits (`aggression`, `cooperation`, `sociability`, `exploration`, `riskTolerance`, `trustPropensity`) are numeric parameters in `[0.0, 1.0]`, not psychological models.
-3. **Simplified Resource Regeneration:** Cell resources regenerate linearly up to `maxResource` using `R(t+1) = min(Rmax, R(t) + G(t) - C(t))`.
-4. **Computational Evolution:** Inheritance and mutation operate on numeric trait vectors with bounded uniform perturbations.
-5. **Non-Predictive Scope:** Emergence is a controlled computational laboratory for studying artificial rules and emergent patterns; it does not predict real-world human societies, ecosystems, or epidemics.
+1. **Bounded Perception:** Agents only observe cells and agents within their `perceptionRadius`, never the entire global world state, though they may retain discovered resource/hazard coordinates in bounded local memory and receive shared coordinates via swarm/social channels.
+2. **Simplified Numeric Traits:** Behavioural traits (`aggression`, `cooperation`, `sociability`, `exploration`, `riskTolerance`, `trustPropensity`) are normalized parameters in `[0.0, 1.0]`, representing simplified behavioral weights rather than biological genetics or human psychology.
+3. **Linear Resource Regeneration:** Cell resources regenerate linearly per tick up to `maxResource` using $R(t+1) = \min(R_{\max}, R(t) + G(t) - C(t))$ on passable grassland and forest cells.
+4. **Pairwise Strategic Pairing:** Strategic interactions in `GameTheoryEngine` pair each living agent with at most one nearby eligible partner per tick within `interactionRadius` using a two-player Prisoner's Dilemma payoff matrix (`T > R > P > S`).
+5. **Bounded Evolutionary Perturbation:** Reproduction is asexual in the current model (single parent passing traits to offspring), with independent per-trait uniform mutations clamped to `[0.0, 1.0]` and optional probabilistic strategy mutation.
+6. **Descriptive & Correlational Analytics:** `StatisticalAnalyzer` computes descriptive statistics (population standard deviation, median, min/max), ordinary least squares generational slopes, and Pearson linear correlations (`correlateTraitsWithSurvival`, etc.). Observed correlations in a run reflect emergent dynamics under that specific configuration and do not establish general causal laws.
+7. **Non-Predictive Scope:** EMERGENCE is a controlled computational artificial-life laboratory designed to study how local rules produce emergent macro-level phenomena; it is not calibrated to predict real-world ecosystems, human societies, economics, or epidemics.

@@ -39,6 +39,7 @@ public final class ConsumeResourceAction implements Action {
                 agent.getMaxEnergy() - agent.getEnergy()
         );
         double consumed = cell.consume(requested);
+        context.recordResourceConsumed(consumed);
         agent.adjustEnergy(consumed);
         agent.adjustHealth(consumed * 0.25);
         if (cell.getResourceAmount() <= 0.0) {

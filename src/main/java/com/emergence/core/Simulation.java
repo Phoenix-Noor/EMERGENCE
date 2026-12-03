@@ -3,6 +3,7 @@ package com.emergence.core;
 import com.emergence.agent.Agent;
 import com.emergence.agent.AgentTraits;
 import com.emergence.agent.Perception;
+import com.emergence.analytics.AnalyticsEngine;
 import com.emergence.decision.Action;
 import com.emergence.decision.AgentStrategy;
 import com.emergence.game.GameTheoryEngine;
@@ -44,6 +45,7 @@ public final class Simulation {
     private final SocialLearningEngine socialLearningEngine;
     private final List<SimulationModule> modules = new ArrayList<>();
     private final EvolutionEngine evolutionEngine = new EvolutionEngine();
+    private final AnalyticsEngine analyticsEngine;
 
     private SimulationContext context;
     private SimulationState state = SimulationState.IDLE;
@@ -58,6 +60,12 @@ public final class Simulation {
         this.gameTheoryEngine.setSocialNetwork(this.socialNetwork);
         this.informationDiffusion = new InformationDiffusion(this.socialNetwork);
         this.socialLearningEngine = new SocialLearningEngine(this.socialNetwork);
+        this.analyticsEngine = new AnalyticsEngine(
+                this.gameTheoryEngine,
+                this.groupManager,
+                this.socialNetwork,
+                this.evolutionEngine
+        );
         this.modules.add(this.gameTheoryEngine);
         this.modules.add(this.groupManager);
         this.modules.add(this.navigationEngine);
@@ -65,6 +73,7 @@ public final class Simulation {
         this.modules.add(this.informationDiffusion);
         this.modules.add(this.socialLearningEngine);
         this.modules.add(this.evolutionEngine);
+        this.modules.add(this.analyticsEngine);
         this.config.validate();
         initializeWorld();
     }
@@ -95,6 +104,10 @@ public final class Simulation {
 
     public EvolutionEngine getEvolutionEngine() {
         return evolutionEngine;
+    }
+
+    public AnalyticsEngine getAnalyticsEngine() {
+        return analyticsEngine;
     }
 
     public void registerModule(SimulationModule module) {

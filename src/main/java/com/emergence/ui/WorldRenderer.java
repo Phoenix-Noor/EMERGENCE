@@ -2,6 +2,7 @@ package com.emergence.ui;
 
 import com.emergence.agent.Agent;
 import com.emergence.core.SimulationContext;
+import com.emergence.game.StrategyType;
 import com.emergence.social.Relationship;
 import com.emergence.social.SocialNetwork;
 import com.emergence.swarm.AgentGroup;
@@ -14,19 +15,24 @@ import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.paint.Color;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * High-performance JavaFX Canvas renderer for the 2D simulation world, resources, and agents.
+ * High-performance JavaFX Canvas renderer for the 2D simulation world, resources,
+ * groups, social links, and strategy-coded agents.
  */
 public final class WorldRenderer {
 
     private static final Color BG_COLOR = Color.web("#0d1117");
+    private static final Color BORDER_COLOR = Color.web("#30363d");
     private static final Color GRASS_COLOR = Color.web("#1b2e22");
     private static final Color FOREST_COLOR = Color.web("#13261b");
     private static final Color WATER_COLOR = Color.web("#142b47");
     private static final Color HAZARD_COLOR = Color.web("#4a1b1f");
     private static final Color SELECTED_RING = Color.web("#ffd166");
+    private static final Color SIGNAL_RING = Color.web("#d2a8ff");
 
     private double zoom = 1.0;
     private double offsetX = 0.0;
@@ -37,6 +43,21 @@ public final class WorldRenderer {
     private boolean showGroups = true;
     private boolean showSocial = true;
     private boolean showAgents = true;
+    private boolean colorByStrategy = true;
+
+    public static Color colorForStrategy(StrategyType type) {
+        if (type == null) {
+            return Color.web("#58a6ff");
+        }
+        return switch (type) {
+            case ALWAYS_COOPERATE -> Color.web("#3fb950");
+            case ALWAYS_DEFECT -> Color.web("#f85149");
+            case TIT_FOR_TAT -> Color.web("#58a6ff");
+            case RANDOM -> Color.web("#d2a8ff");
+            case CONDITIONAL_COOPERATION -> Color.web("#2dd4bf");
+            case RESOURCE_MAXIMIZER -> Color.web("#f0883e");
+        };
+    }
 
     public void adjustZoom(double factor, double pivotX, double pivotY) {
         double oldZoom = zoom;
@@ -57,11 +78,15 @@ public final class WorldRenderer {
         offsetY = 0.0;
     }
 
+    public double getZoom() { return zoom; }
+
     public void setShowTerrain(boolean showTerrain) { this.showTerrain = showTerrain; }
     public void setShowResources(boolean showResources) { this.showResources = showResources; }
     public void setShowGroups(boolean showGroups) { this.showGroups = showGroups; }
     public void setShowSocial(boolean showSocial) { this.showSocial = showSocial; }
     public void setShowAgents(boolean showAgents) { this.showAgents = showAgents; }
+    public void setColorByStrategy(boolean colorByStrategy) { this.colorByStrategy = colorByStrategy; }
+    public boolean isColorByStrategy() { return colorByStrategy; }
 
     public Position screenToGrid(double screenX, double screenY, Canvas canvas, World world) {
         double cellSize = computeBaseCellSize(canvas, world) * zoom;
@@ -108,9 +133,21 @@ public final class WorldRenderer {
                 if (showResources && cell.getResourceAmount() > 0.01) {
                     double ratio = Math.min(1.0, cell.getResourceAmount() / cell.getMaxResource());
                     gc.setFill(Color.color(0.25, 0.85, 0.42, 0.25 + 0.65 * ratio));
-                    double pad = cellSize * 0.18;
-                    gc.fillOval(px + pad, py + pad, Math.max(1.5, cellSize - 2 * pad), Math.max(1.5, cellSize - 2 * pad));
+                    double pad = cellSize * 0.20;
+                    double size = Math.max(1.5, cellSize - 2 * pad);
+                    gc.fillRect(px + pad, py + pad, size, size);
                 }
+            }
+        }
+
+        gc.setStroke(BORDER_COLOR);
+        gc.setLineWidth(1.0);
+        gc.strokeRect(0, 0, world.getWidth() * cellSize, world.getHeight() * cellSize);
+
+        Map<Long, Agent> aliveById = new HashMap<>();
+        for (Agent a : context.getAgents()) {
+            if (a.isAlive()) {
+                aliveById.put(a.getId(), a);
             }
         }
 
@@ -121,37 +158,34 @@ public final class WorldRenderer {
                 double cy = (group.getCentroid().y() + 0.5) * cellSize;
                 gc.setStroke(groupColor);
                 gc.setLineWidth(Math.max(0.8, cellSize * 0.12));
-                for (Agent agent : context.getAgents()) {
-                    if (agent.isAlive() && agent.getGroupId() == group.getId()) {
+                for (Long memberId : group.getMemberIds()) {
+                    Agent agent = aliveById.get(memberId);
+                    if (agent != null) {
                         double ax = (agent.getPosition().x() + 0.5) * cellSize;
                         double ay = (agent.getPosition().y() + 0.5) * cellSize;
                         gc.strokeLine(ax, ay, cx, cy);
                     }
                 }
                 gc.setFill(groupColor);
-                double r = Math.max(2.0, cellSize * 0.35);
+                double r = Math.max(2.0, cellSize * 0.34);
                 gc.fillOval(cx - r, cy - r, r * 2, r * 2);
             }
         }
 
         if (showSocial && socialNetwork != null) {
-            java.util.Map<Long, Agent> byId = new java.util.HashMap<>();
-            for (Agent a : context.getAgents()) {
-                if (a.isAlive()) byId.put(a.getId(), a);
-            }
-            gc.setLineWidth(Math.max(0.7, cellSize * 0.1));
-            for (Agent src : byId.values()) {
+            gc.setLineWidth(Math.max(0.7, cellSize * 0.10));
+            for (Agent src : aliveById.values()) {
                 double sx = (src.getPosition().x() + 0.5) * cellSize;
                 double sy = (src.getPosition().y() + 0.5) * cellSize;
                 for (Relationship rel : socialNetwork.getOutgoingRelationships(src.getId())) {
-                    Agent dst = byId.get(rel.getTargetId());
+                    Agent dst = aliveById.get(rel.getTargetId());
                     if (dst == null) continue;
                     double dx = (dst.getPosition().x() + 0.5) * cellSize;
                     double dy = (dst.getPosition().y() + 0.5) * cellSize;
                     Color edgeColor = rel.getTrust() >= 0.6
-                            ? Color.color(0.25, 0.85, 0.55, 0.35)
+                            ? Color.color(0.25, 0.85, 0.55, 0.38)
                             : (rel.getTrust() <= 0.35
-                            ? Color.color(0.90, 0.30, 0.30, 0.35)
+                            ? Color.color(0.90, 0.30, 0.30, 0.38)
                             : Color.color(0.85, 0.70, 0.25, 0.28));
                     gc.setStroke(edgeColor);
                     gc.strokeLine(sx, sy, dx, dy);
@@ -167,17 +201,31 @@ public final class WorldRenderer {
                 }
                 double px = agent.getPosition().x() * cellSize;
                 double py = agent.getPosition().y() * cellSize;
-                double energyRatio = Math.max(0.2, agent.getEnergy() / agent.getMaxEnergy());
+                double energyRatio = Math.max(0.25, Math.min(1.0, agent.getEnergy() / agent.getMaxEnergy()));
 
-                gc.setFill(Color.color(0.22 + 0.55 * (1.0 - energyRatio), 0.72 * energyRatio + 0.2, 0.96));
+                Color fill;
+                if (colorByStrategy) {
+                    Color base = colorForStrategy(agent.getStrategyType());
+                    fill = base.deriveColor(0.0, 1.0, 0.55 + 0.45 * energyRatio, 0.95);
+                } else {
+                    fill = Color.color(0.22 + 0.55 * (1.0 - energyRatio), 0.72 * energyRatio + 0.2, 0.96);
+                }
+
                 double pad = cellSize * 0.14;
                 double size = Math.max(2.5, cellSize - 2 * pad);
+                gc.setFill(fill);
                 gc.fillOval(px + pad, py + pad, size, size);
+
+                if (agent.isSignalActive() && cellSize >= 5.0) {
+                    gc.setStroke(SIGNAL_RING);
+                    gc.setLineWidth(Math.max(0.8, cellSize * 0.10));
+                    gc.strokeOval(px + pad * 0.6, py + pad * 0.6, cellSize - pad * 1.2, cellSize - pad * 1.2);
+                }
 
                 if (selectedAgentId != null && selectedAgentId == agent.getId()) {
                     gc.setStroke(SELECTED_RING);
-                    gc.setLineWidth(Math.max(1.5, cellSize * 0.2));
-                    gc.strokeOval(px + pad * 0.4, py + pad * 0.4, cellSize - pad * 0.8, cellSize - pad * 0.8);
+                    gc.setLineWidth(Math.max(1.5, cellSize * 0.22));
+                    gc.strokeOval(px + pad * 0.3, py + pad * 0.3, cellSize - pad * 0.6, cellSize - pad * 0.6);
                 }
             }
         }

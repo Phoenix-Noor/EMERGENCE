@@ -1,8 +1,10 @@
 package com.emergence.core;
 
 import com.emergence.agent.Agent;
+import com.emergence.agent.AgentSurvivalRecord;
 import com.emergence.agent.AgentTraits;
 import com.emergence.game.GameStrategies;
+import com.emergence.game.StrategyType;
 import com.emergence.world.Position;
 import com.emergence.world.World;
 
@@ -25,10 +27,12 @@ public final class SimulationContext {
     private final EventBus eventBus;
     private final List<Agent> agents = new ArrayList<>();
     private final List<Agent> pendingOffspring = new ArrayList<>();
+    private final List<AgentSurvivalRecord> deceasedAgentRecords = new ArrayList<>();
 
     private long nextAgentId = 1L;
     private long totalBirths = 0L;
     private long totalDeaths = 0L;
+    private double totalResourcesConsumed = 0.0;
 
     public SimulationContext(
             SimulationConfig config,
@@ -66,6 +70,26 @@ public final class SimulationContext {
 
     public long getTotalBirths() { return totalBirths; }
     public long getTotalDeaths() { return totalDeaths; }
+    public double getTotalResourcesConsumed() { return totalResourcesConsumed; }
+
+    public void recordResourceConsumed(double amount) {
+        if (amount > 0.0) {
+            totalResourcesConsumed += amount;
+        }
+    }
+
+    public List<AgentSurvivalRecord> getDeceasedAgentRecords() {
+        return Collections.unmodifiableList(deceasedAgentRecords);
+    }
+
+    public List<AgentSurvivalRecord> getAllAgentSurvivalRecords() {
+        List<AgentSurvivalRecord> all = new ArrayList<>(deceasedAgentRecords.size() + agents.size());
+        all.addAll(deceasedAgentRecords);
+        for (Agent agent : agents) {
+            all.add(AgentSurvivalRecord.fromAgent(agent));
+        }
+        return Collections.unmodifiableList(all);
+    }
 
     public Agent spawnAgent(Position position, double initialEnergy, int generation, AgentTraits traits) {
         if (agents.size() + pendingOffspring.size() >= config.getMaxPopulation()) {
@@ -82,7 +106,8 @@ public final class SimulationContext {
                 generation,
                 traits
         );
-        agent.setStrategyType(GameStrategies.assignFromTraits(traits, random));
+        StrategyType override = config.getInitialStrategyOverride();
+        agent.setStrategyType(override != null ? override : GameStrategies.assignFromTraits(traits, random));
         agents.add(agent);
         return agent;
     }
@@ -121,6 +146,7 @@ public final class SimulationContext {
         while (iterator.hasNext()) {
             Agent agent = iterator.next();
             if (!agent.isAlive()) {
+                deceasedAgentRecords.add(AgentSurvivalRecord.fromAgent(agent));
                 iterator.remove();
                 removed++;
                 totalDeaths++;
