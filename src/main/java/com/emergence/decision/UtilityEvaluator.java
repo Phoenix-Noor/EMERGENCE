@@ -24,7 +24,32 @@ public final class UtilityEvaluator {
         this.baseWeights = Objects.requireNonNull(baseWeights, "baseWeights must not be null");
     }
 
-    public record Evaluation(double totalUtility, double survival, double resources, double social, double risk, String reason) {
+    public record Evaluation(
+            double totalUtility,
+            double survival,
+            double resources,
+            double social,
+            double risk,
+            double survivalWeight,
+            double resourceWeight,
+            double socialWeight,
+            double riskWeight,
+            String reason
+    ) {
+        public Evaluation(double totalUtility, double survival, double resources, double social, double risk, String reason) {
+            this(totalUtility, survival, resources, social, risk, 1.0, 1.0, 1.0, 1.0, reason);
+        }
+
+        public UtilityBreakdown toBreakdown(String runnerUpAction, double runnerUpUtility) {
+            double margin = runnerUpAction == null || "NONE".equals(runnerUpAction)
+                    ? 0.0
+                    : totalUtility - runnerUpUtility;
+            return new UtilityBreakdown(
+                    survival, resources, social, risk,
+                    survivalWeight, resourceWeight, socialWeight, riskWeight,
+                    runnerUpAction, runnerUpUtility, margin
+            );
+        }
     }
 
     public Evaluation evaluate(Action action, Agent agent, Perception perception, SimulationContext context) {
@@ -79,6 +104,10 @@ public final class UtilityEvaluator {
         }
 
         double total = wSurvival * survival + wResource * resources + wSocial * social - wRisk * risk;
-        return new Evaluation(total, survival, resources, social, risk, reason);
+        return new Evaluation(
+                total, survival, resources, social, risk,
+                wSurvival, wResource, wSocial, wRisk,
+                reason
+        );
     }
 }

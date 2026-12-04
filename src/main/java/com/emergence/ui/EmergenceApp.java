@@ -9,10 +9,15 @@ import com.emergence.core.SimulationEvent;
 import com.emergence.core.SimulationState;
 import com.emergence.decision.DecisionEngine;
 import com.emergence.decision.DecisionRecord;
+import com.emergence.decision.UtilityBreakdown;
+import com.emergence.game.InteractionOutcome;
 import com.emergence.game.StrategyType;
 import com.emergence.persistence.ConfigManager;
 import com.emergence.persistence.DatabaseManager;
 import com.emergence.persistence.EmergenceRepository;
+import com.emergence.social.Relationship;
+import com.emergence.swarm.AgentGroup;
+import com.emergence.world.Cell;
 import com.emergence.world.Position;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -37,6 +42,7 @@ import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.shape.Circle;
@@ -76,8 +82,18 @@ public class EmergenceApp extends Application {
     private EmergenceRepository repository;
 
     private Long selectedAgentId;
+    private boolean hoverModeEnabled = true;
+    private Long hoveredAgentId;
+    private WorldRenderer.RelationshipHit hoveredRelationship;
+    private double lastHoverMouseX = -1.0;
+    private double lastHoverMouseY = -1.0;
     private double lastDragX;
     private double lastDragY;
+
+    private StackPane worldContainer;
+    private VBox hoverOverlayCard;
+    private Label hoverTitleLabel;
+    private Label hoverBodyLabel;
 
     // Main Tabs & Panels
     private TabPane mainTabPane;
@@ -233,6 +249,7 @@ public class EmergenceApp extends Application {
                 simulation.reset();
                 selectedAgentId = null;
             }
+            clearHoverState();
             renderer.resetView();
             refreshUI(true);
         });
@@ -289,12 +306,15 @@ public class EmergenceApp extends Application {
         CheckBox socialLayer = UiHelpers.layerCheck("Social", true, "Show directed trust links (green=high, red=low)", v -> { renderer.setShowSocial(v); renderCanvas(); });
         CheckBox agentLayer = UiHelpers.layerCheck("Agents", true, "Show autonomous agents", v -> { renderer.setShowAgents(v); renderCanvas(); });
         CheckBox strategyColorLayer = UiHelpers.layerCheck("Strategy Colors", true, "Color agents by Prisoner's Dilemma strategy (unchecked = energy gradient)", v -> { renderer.setColorByStrategy(v); renderCanvas(); });
+        CheckBox hoverModeLayer = UiHelpers.layerCheck("Hover Mode", true, "Show full details overlay when hovering over an agent or social relationship", this::setHoverModeEnabled);
         Button resetViewBtn = UiHelpers.styledButton("Reset Zoom", "#30363d", "Reset canvas pan and zoom");
         resetViewBtn.setOnAction(e -> { renderer.resetView(); renderCanvas(); });
 
         HBox row2 = new HBox(12,
                 UiHelpers.sectionHeader("LAYERS:"),
                 terrainLayer, resourceLayer, groupLayer, socialLayer, agentLayer, strategyColorLayer,
+                new Separator(),
+                hoverModeLayer,
                 new Separator(),
                 resetViewBtn
         );
@@ -317,15 +337,36 @@ public class EmergenceApp extends Application {
     }
 
     private StackPane buildWorldPane() {
-        StackPane container = new StackPane();
-        container.setStyle("-fx-background-color: #0d1117;");
+        worldContainer = new StackPane();
+        worldContainer.setStyle("-fx-background-color: #0d1117;");
         worldCanvas = new Canvas(800, 640);
 
-        container.widthProperty().addListener((obs, o, n) -> {
+        hoverTitleLabel = new Label();
+        hoverTitleLabel.setStyle("-fx-text-fill: #58a6ff; -fx-font-weight: bold; -fx-font-size: 12px;");
+        hoverBodyLabel = new Label();
+        hoverBodyLabel.setWrapText(false);
+        hoverBodyLabel.setStyle("-fx-text-fill: #e6edf3; -fx-font-size: 11px; -fx-font-family: 'Consolas', monospace;");
+
+        hoverOverlayCard = new VBox(5, hoverTitleLabel, hoverBodyLabel);
+        hoverOverlayCard.setPadding(new Insets(9, 11, 9, 11));
+        hoverOverlayCard.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+        hoverOverlayCard.setMouseTransparent(true);
+        hoverOverlayCard.setVisible(false);
+        hoverOverlayCard.setStyle(
+                "-fx-background-color: rgba(22, 27, 34, 0.95);"
+                        + " -fx-border-color: #58a6ff;"
+                        + " -fx-border-width: 1;"
+                        + " -fx-border-radius: 6;"
+                        + " -fx-background-radius: 6;"
+                        + " -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.65), 12, 0.2, 0, 4);"
+        );
+        StackPane.setAlignment(hoverOverlayCard, Pos.TOP_LEFT);
+
+        worldContainer.widthProperty().addListener((obs, o, n) -> {
             worldCanvas.setWidth(Math.max(100, n.doubleValue()));
             renderCanvas();
         });
-        container.heightProperty().addListener((obs, o, n) -> {
+        worldContainer.heightProperty().addListener((obs, o, n) -> {
             worldCanvas.setHeight(Math.max(100, n.doubleValue()));
             renderCanvas();
         });
@@ -333,7 +374,11 @@ public class EmergenceApp extends Application {
         worldCanvas.setOnScroll(e -> {
             double factor = e.getDeltaY() > 0 ? 1.15 : 0.87;
             renderer.adjustZoom(factor, e.getX(), e.getY());
-            renderCanvas();
+            if (hoverModeEnabled) {
+                handleCanvasHover(e.getX(), e.getY());
+            } else {
+                renderCanvas();
+            }
         });
 
         worldCanvas.setOnMousePressed(e -> {
@@ -345,28 +390,40 @@ public class EmergenceApp extends Application {
             renderer.pan(e.getX() - lastDragX, e.getY() - lastDragY);
             lastDragX = e.getX();
             lastDragY = e.getY();
+            clearHoverState();
+            renderCanvas();
+        });
+
+        worldCanvas.setOnMouseMoved(e -> handleCanvasHover(e.getX(), e.getY()));
+        worldCanvas.setOnMouseExited(e -> {
+            clearHoverState();
             renderCanvas();
         });
 
         worldCanvas.setOnMouseClicked(e -> {
             if (e.isStillSincePress()) {
                 synchronized (simLock) {
-                    Position gridPos = renderer.screenToGrid(e.getX(), e.getY(), worldCanvas, simulation.getContext().getWorld());
-                    if (gridPos != null) {
-                        selectedAgentId = simulation.getContext().getAgents().stream()
-                                .filter(Agent::isAlive)
-                                .filter(a -> a.getPosition().equals(gridPos))
-                                .min(Comparator.comparingLong(Agent::getId))
-                                .map(Agent::getId)
-                                .orElse(null);
+                    Agent hitAgent = renderer.findAgentAtScreen(e.getX(), e.getY(), worldCanvas, simulation.getContext());
+                    if (hitAgent != null) {
+                        selectedAgentId = hitAgent.getId();
+                    } else {
+                        Position gridPos = renderer.screenToGrid(e.getX(), e.getY(), worldCanvas, simulation.getContext().getWorld());
+                        if (gridPos != null) {
+                            selectedAgentId = simulation.getContext().getAgents().stream()
+                                    .filter(Agent::isAlive)
+                                    .filter(a -> a.getPosition().equals(gridPos))
+                                    .min(Comparator.comparingLong(Agent::getId))
+                                    .map(Agent::getId)
+                                    .orElse(null);
+                        }
                     }
                 }
                 refreshUI(false);
             }
         });
 
-        container.getChildren().add(worldCanvas);
-        return container;
+        worldContainer.getChildren().addAll(worldCanvas, hoverOverlayCard);
+        return worldContainer;
     }
 
     private FlowPane buildLegendBar() {
@@ -382,7 +439,7 @@ public class EmergenceApp extends Application {
             item.setAlignment(Pos.CENTER_LEFT);
             legend.getChildren().add(item);
         }
-        Label hint = new Label("| Scroll=Zoom  Drag=Pan  Click=Inspect Agent");
+        Label hint = new Label("| Scroll=Zoom  Drag=Pan  Hover=Inspect Agent/Link  Click=Pin Agent");
         hint.setStyle("-fx-font-size: 10px; -fx-text-fill: #6e7681;");
         legend.getChildren().add(hint);
         return legend;
@@ -415,7 +472,7 @@ public class EmergenceApp extends Application {
 
         TabPane sidebarTabs = new TabPane(inspectorTab, paramsTab);
         sidebarTabs.setMinWidth(310);
-        sidebarTabs.setPrefWidth(340);
+        sidebarTabs.setPrefWidth(360);
         return sidebarTabs;
     }
 
@@ -567,6 +624,7 @@ public class EmergenceApp extends Application {
             simulation = new Simulation(newConfig.copy(), new DecisionEngine());
             selectedAgentId = null;
         }
+        clearHoverState();
         syncParameterFormFromConfig(newConfig);
         renderer.resetView();
         refreshUI(true);
@@ -703,6 +761,9 @@ public class EmergenceApp extends Application {
                     ev.getMaxGeneration(), ev.getTraitDiversity()));
 
             updateInspector(ctx, sn);
+            if (hoverModeEnabled && lastHoverMouseX >= 0 && lastHoverMouseY >= 0) {
+                updateHoverAt(lastHoverMouseX, lastHoverMouseY, ctx, sn);
+            }
 
             List<SimulationEvent> events = ctx.getEventBus().getRecentEvents();
             int startIdx = Math.max(0, events.size() - 25);
@@ -731,36 +792,307 @@ public class EmergenceApp extends Application {
             inspectorLabel.setText("Selected agent #" + selectedAgentId + " is no longer active.");
             return;
         }
-        AgentTraits t = selected.getTraits();
-        DecisionRecord dr = selected.getLastDecision();
-        String decisionInfo = dr == null ? "None" : String.format(Locale.US,
-                "%s (U=%.2f)%nReason: %s",
-                dr.selectedAction(), dr.selectedUtility(), dr.reason());
-        int connCount = sn.getOutgoingRelationships(selected.getId()).size();
-        double rep = sn.getReputation(selected.getId());
-        inspectorLabel.setText(String.format(Locale.US,
-                "ID: #%d (Gen %d | Parent #%d | Kids: %d)%nGroup: %s | Pos: (%d, %d)%nState: %s%nStrategy: %s%nAction: %s | Age: %d%nEnergy: %.1f / %.1f%nHealth: %.1f / %.1f%n"
-                        + "--- Traits ---%nAggression:  %.2f | Coop:  %.2f%nSociability: %.2f | Expl:  %.2f%nRisk Tol.:   %.2f | Trust: %.2f%n"
-                        + "--- Social ---%nReputation: %.2f | Links: %d | Msgs: %d%n"
-                        + "--- Decision ---%n%s",
-                selected.getId(), selected.getGeneration(), selected.getParentId(), selected.getOffspringCount(),
-                selected.getGroupId() > 0 ? "#" + selected.getGroupId() : "None",
-                selected.getPosition().x(), selected.getPosition().y(),
-                selected.getState(), selected.getStrategyType().getDisplayName(),
-                selected.getLastActionName(), selected.getAge(),
-                selected.getEnergy(), selected.getMaxEnergy(),
-                selected.getHealth(), selected.getMaxHealth(),
+        inspectorLabel.setText(formatAgentDetails(selected, ctx, sn, false));
+    }
+
+    private String formatAgentDetails(
+            Agent agent,
+            com.emergence.core.SimulationContext ctx,
+            com.emergence.social.SocialNetwork sn,
+            boolean includeFullDetails
+    ) {
+        AgentTraits t = agent.getTraits();
+        DecisionRecord dr = agent.getLastDecision();
+        String decisionInfo;
+        if (dr == null) {
+            decisionInfo = "None";
+        } else {
+            StringBuilder dsb = new StringBuilder();
+            dsb.append(String.format(Locale.US, "%s (U=%.2f)%nReason: %s",
+                    dr.selectedAction(), dr.selectedUtility(), dr.reason()));
+            UtilityBreakdown bd = dr.utilityBreakdown();
+            if (bd != null) {
+                dsb.append(String.format(Locale.US,
+                        "%n--- Utility Breakdown ---%nSurv: %+.2f | Res: %+.2f%nSoc:  %+.2f | Risk: %+.2f%nMargin vs %s: ΔU=%.2f",
+                        bd.survivalContribution(), bd.resourcesContribution(),
+                        bd.socialContribution(), bd.riskContribution(),
+                        bd.runnerUpAction(), bd.decisionMargin()));
+            }
+            decisionInfo = dsb.toString();
+        }
+
+        var outgoing = sn.getOutgoingRelationships(agent.getId());
+        int connCount = outgoing.size();
+        double rep = sn.getReputation(agent.getId());
+
+        String groupInfo = "None";
+        if (agent.getGroupId() > 0) {
+            AgentGroup group = simulation.getGroupManager().getGroup(agent.getGroupId());
+            if (includeFullDetails && group != null) {
+                groupInfo = String.format(Locale.US, "#%d (size=%d, cohesion=%.2f)",
+                        group.getId(), group.size(), group.getCohesion());
+            } else {
+                groupInfo = "#" + agent.getGroupId();
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US,
+                "ID: #%d (Gen %d | Parent #%d | Kids: %d)%nGroup: %s | Pos: (%d, %d)%n",
+                agent.getId(), agent.getGeneration(), agent.getParentId(), agent.getOffspringCount(),
+                groupInfo, agent.getPosition().x(), agent.getPosition().y()));
+
+        if (includeFullDetails) {
+            Cell cell = ctx.getWorld().getCell(agent.getPosition());
+            sb.append(String.format(Locale.US,
+                    "Cell: %s | Food: %.1f / %.1f%n",
+                    cell.getTerrain(), cell.getResourceAmount(), cell.getMaxResource()));
+        }
+
+        sb.append(String.format(Locale.US,
+                "State: %s | Signal: %s%nStrategy: %s%nAction: %s | Age: %d | Cooldown: %d%nEnergy: %.1f / %.1f%nHealth: %.1f / %.1f%n"
+                        + "--- Traits ---%nAggression:  %.2f | Coop:  %.2f%nSociability: %.2f | Expl:  %.2f%nRisk Tol.:   %.2f | Trust: %.2f%n",
+                agent.getState(), agent.isSignalActive() ? "ON" : "OFF",
+                agent.getStrategyType().getDisplayName(),
+                agent.getLastActionName(), agent.getAge(), agent.getReproductionCooldown(),
+                agent.getEnergy(), agent.getMaxEnergy(),
+                agent.getHealth(), agent.getMaxHealth(),
                 t.aggression(), t.cooperation(),
                 t.sociability(), t.exploration(),
-                t.riskTolerance(), t.trustPropensity(),
-                rep, connCount, selected.getMemory().getMessagesReceived(),
-                decisionInfo
-        ));
+                t.riskTolerance(), t.trustPropensity()));
+
+        if (includeFullDetails) {
+            int incomingCount = 0;
+            for (Agent other : ctx.getAgents()) {
+                if (other.isAlive() && other.getId() != agent.getId()
+                        && sn.getRelationship(other.getId(), agent.getId()) != null) {
+                    incomingCount++;
+                }
+            }
+            double avgOutTrust = outgoing.isEmpty() ? 0.5 : outgoing.stream()
+                    .mapToDouble(Relationship::getTrust).average().orElse(0.5);
+            sb.append(String.format(Locale.US,
+                    "--- Social & Memory ---%nReputation: %.2f | Out: %d (avgTrust=%.2f) | In: %d%n"
+                            + "Msgs: %d | KnownFood: %d | KnownHazards: %d | Games: %d%n",
+                    rep, connCount, avgOutTrust, incomingCount,
+                    agent.getMemory().getMessagesReceived(),
+                    agent.getMemory().getKnownResourceLocations().size(),
+                    agent.getMemory().getKnownHazards().size(),
+                    agent.getMemory().getAllInteractions().size()));
+        } else {
+            sb.append(String.format(Locale.US,
+                    "--- Social ---%nReputation: %.2f | Links: %d | Msgs: %d%n",
+                    rep, connCount, agent.getMemory().getMessagesReceived()));
+        }
+
+        sb.append(String.format(Locale.US, "--- Decision ---%n%s", decisionInfo));
+        return sb.toString();
+    }
+
+    private String formatRelationshipDetails(
+            WorldRenderer.RelationshipHit hit,
+            com.emergence.core.SimulationContext ctx,
+            com.emergence.social.SocialNetwork sn
+    ) {
+        Agent src = hit.source();
+        Agent dst = hit.target();
+        Relationship fwd = hit.forward();
+        Relationship rev = hit.reverse();
+        long tick = ctx.getClock().getCurrentTick();
+
+        int manhattan = src.getPosition().manhattanDistanceTo(dst.getPosition());
+        double euclidean = src.getPosition().euclideanDistanceTo(dst.getPosition());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US,
+                "Source: #%d (%s) at (%d,%d) | E=%.1f | Rep=%.2f%n"
+                        + "Target: #%d (%s) at (%d,%d) | E=%.1f | Rep=%.2f%n"
+                        + "Distance: %d cells (%.1f Euclidean)%n"
+                        + "--- Link #%d -> #%d ---%n"
+                        + "Trust: %.3f (%s) | Strength: %.3f (%s)%n"
+                        + "Interactions: %d | Last Tick: %d (%d ticks ago)%n",
+                src.getId(), src.getStrategyType().getDisplayName(), src.getPosition().x(), src.getPosition().y(),
+                src.getEnergy(), sn.getReputation(src.getId()),
+                dst.getId(), dst.getStrategyType().getDisplayName(), dst.getPosition().x(), dst.getPosition().y(),
+                dst.getEnergy(), sn.getReputation(dst.getId()),
+                manhattan, euclidean,
+                src.getId(), dst.getId(),
+                fwd.getTrust(), classifyTrust(fwd.getTrust()),
+                fwd.getStrength(), classifyStrength(fwd.getStrength(), tick - fwd.getLastInteractionTick()),
+                fwd.getInteractionCount(), fwd.getLastInteractionTick(),
+                Math.max(0L, tick - fwd.getLastInteractionTick())));
+
+        if (rev != null) {
+            sb.append(String.format(Locale.US,
+                    "--- Reverse Link #%d -> #%d ---%n"
+                            + "Trust: %.3f (%s) | Strength: %.3f (%s)%n"
+                            + "Interactions: %d | Last Tick: %d (%d ticks ago)%n",
+                    dst.getId(), src.getId(),
+                    rev.getTrust(), classifyTrust(rev.getTrust()),
+                    rev.getStrength(), classifyStrength(rev.getStrength(), tick - rev.getLastInteractionTick()),
+                    rev.getInteractionCount(), rev.getLastInteractionTick(),
+                    Math.max(0L, tick - rev.getLastInteractionTick())));
+        } else {
+            sb.append(String.format(Locale.US,
+                    "--- Reverse Link #%d -> #%d ---%nNone (one-way relationship)%n",
+                    dst.getId(), src.getId()));
+        }
+
+        List<InteractionOutcome> history = src.getMemory().getInteractionsWith(dst.getId());
+        sb.append("--- Recent Game History ---\n");
+        if (history.isEmpty()) {
+            sb.append("No recent rounds retained in memory");
+        } else {
+            int start = Math.max(0, history.size() - 3);
+            for (int i = start; i < history.size(); i++) {
+                InteractionOutcome o = history.get(i);
+                sb.append(String.format(Locale.US, "T%d: %s vs %s (Payoff %.1f / %.1f)%n",
+                        o.tick(), o.selfMove(), o.partnerMove(), o.selfPayoff(), o.partnerPayoff()));
+            }
+            if (sb.charAt(sb.length() - 1) == '\n') {
+                sb.setLength(sb.length() - 1);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String classifyTrust(double trust) {
+        if (trust >= 0.6) return "High Trust";
+        if (trust <= 0.35) return "Low / Distrust";
+        return "Moderate";
+    }
+
+    private static String classifyStrength(double strength, long idleTicks) {
+        if (idleTicks > 15) {
+            return String.format(Locale.US, "Decaying, idle %dt", idleTicks);
+        }
+        return strength >= 0.6 ? "Strong" : "Active";
+    }
+
+    public void handleCanvasHover(double mouseX, double mouseY) {
+        lastHoverMouseX = mouseX;
+        lastHoverMouseY = mouseY;
+        if (!hoverModeEnabled) {
+            clearHoverState();
+            renderCanvas();
+            return;
+        }
+        synchronized (simLock) {
+            updateHoverAt(mouseX, mouseY, simulation.getContext(), simulation.getSocialNetwork());
+        }
+        renderCanvas();
+    }
+
+    private void updateHoverAt(
+            double mouseX,
+            double mouseY,
+            com.emergence.core.SimulationContext ctx,
+            com.emergence.social.SocialNetwork sn
+    ) {
+        if (!hoverModeEnabled || hoverOverlayCard == null) {
+            clearHoverState();
+            return;
+        }
+        Agent hitAgent = renderer.findAgentAtScreen(mouseX, mouseY, worldCanvas, ctx);
+        if (hitAgent != null) {
+            hoveredAgentId = hitAgent.getId();
+            hoveredRelationship = null;
+            hoverTitleLabel.setText(String.format(Locale.US, "AGENT #%d (Gen %d)", hitAgent.getId(), hitAgent.getGeneration()));
+            hoverBodyLabel.setText(formatAgentDetails(hitAgent, ctx, sn, true));
+            showHoverCardAt(mouseX, mouseY);
+            return;
+        }
+
+        WorldRenderer.RelationshipHit hitRel = renderer.findRelationshipAtScreen(mouseX, mouseY, worldCanvas, ctx, sn);
+        if (hitRel != null) {
+            hoveredAgentId = null;
+            hoveredRelationship = hitRel;
+            String arrow = hitRel.reverse() != null ? "<->" : "->";
+            hoverTitleLabel.setText(String.format(Locale.US, "RELATIONSHIP: #%d %s #%d",
+                    hitRel.source().getId(), arrow, hitRel.target().getId()));
+            hoverBodyLabel.setText(formatRelationshipDetails(hitRel, ctx, sn));
+            showHoverCardAt(mouseX, mouseY);
+            return;
+        }
+
+        hoveredAgentId = null;
+        hoveredRelationship = null;
+        hoverOverlayCard.setVisible(false);
+    }
+
+    private void showHoverCardAt(double mouseX, double mouseY) {
+        hoverOverlayCard.setVisible(true);
+        hoverOverlayCard.applyCss();
+        hoverOverlayCard.autosize();
+        double cardW = Math.max(240.0, hoverOverlayCard.prefWidth(-1));
+        double cardH = Math.max(120.0, hoverOverlayCard.prefHeight(-1));
+        double maxW = worldContainer != null && worldContainer.getWidth() > 0 ? worldContainer.getWidth() : worldCanvas.getWidth();
+        double maxH = worldContainer != null && worldContainer.getHeight() > 0 ? worldContainer.getHeight() : worldCanvas.getHeight();
+
+        double tx = mouseX + 16.0;
+        if (tx + cardW + 8.0 > maxW) {
+            tx = Math.max(8.0, mouseX - cardW - 16.0);
+        }
+        double ty = mouseY + 16.0;
+        if (ty + cardH + 8.0 > maxH) {
+            ty = Math.max(8.0, maxH - cardH - 8.0);
+        }
+        hoverOverlayCard.setTranslateX(tx);
+        hoverOverlayCard.setTranslateY(ty);
+    }
+
+    private void clearHoverState() {
+        hoveredAgentId = null;
+        hoveredRelationship = null;
+        lastHoverMouseX = -1.0;
+        lastHoverMouseY = -1.0;
+        if (hoverOverlayCard != null) {
+            hoverOverlayCard.setVisible(false);
+        }
+    }
+
+    public void setHoverModeEnabled(boolean enabled) {
+        this.hoverModeEnabled = enabled;
+        if (!enabled) {
+            clearHoverState();
+            renderCanvas();
+        }
+    }
+
+    public boolean isHoverModeEnabled() {
+        return hoverModeEnabled;
+    }
+
+    public boolean isHoverOverlayVisible() {
+        return hoverOverlayCard != null && hoverOverlayCard.isVisible();
+    }
+
+    public String getHoverOverlayText() {
+        if (hoverTitleLabel == null || hoverBodyLabel == null) {
+            return "";
+        }
+        return hoverTitleLabel.getText() + "\n" + hoverBodyLabel.getText();
+    }
+
+    public WorldRenderer getRenderer() {
+        return renderer;
+    }
+
+    public Canvas getWorldCanvas() {
+        return worldCanvas;
     }
 
     private void renderCanvas() {
         synchronized (simLock) {
-            renderer.render(worldCanvas, simulation.getContext(), simulation.getGroupManager(), simulation.getSocialNetwork(), selectedAgentId);
+            renderer.render(
+                    worldCanvas,
+                    simulation.getContext(),
+                    simulation.getGroupManager(),
+                    simulation.getSocialNetwork(),
+                    selectedAgentId,
+                    hoveredAgentId,
+                    hoveredRelationship
+            );
         }
     }
 

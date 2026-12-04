@@ -50,7 +50,10 @@ public final class DecisionEngine implements AgentStrategy {
         Map<String, Double> utilityMap = new LinkedHashMap<>();
 
         Action bestAction = null;
+        String bestLabel = null;
         UtilityEvaluator.Evaluation bestEval = null;
+        String runnerUpLabel = "NONE";
+        double runnerUpUtility = 0.0;
 
         for (Action candidate : candidates) {
             UtilityEvaluator.Evaluation eval = evaluator.evaluate(candidate, agent, perception, context);
@@ -61,8 +64,16 @@ public final class DecisionEngine implements AgentStrategy {
             utilityMap.put(label, eval.totalUtility());
 
             if (bestEval == null || eval.totalUtility() > bestEval.totalUtility()) {
+                if (bestEval != null) {
+                    runnerUpLabel = bestLabel;
+                    runnerUpUtility = bestEval.totalUtility();
+                }
                 bestEval = eval;
                 bestAction = candidate;
+                bestLabel = label;
+            } else if ("NONE".equals(runnerUpLabel) || eval.totalUtility() > runnerUpUtility) {
+                runnerUpLabel = label;
+                runnerUpUtility = eval.totalUtility();
             }
         }
 
@@ -84,7 +95,8 @@ public final class DecisionEngine implements AgentStrategy {
                 bestEval.totalUtility(),
                 utilityMap,
                 obsSummary,
-                bestEval.reason()
+                bestEval.reason(),
+                bestEval.toBreakdown(runnerUpLabel, runnerUpUtility)
         ));
 
         return bestAction;

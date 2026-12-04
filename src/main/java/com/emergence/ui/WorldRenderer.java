@@ -32,7 +32,16 @@ public final class WorldRenderer {
     private static final Color WATER_COLOR = Color.web("#142b47");
     private static final Color HAZARD_COLOR = Color.web("#4a1b1f");
     private static final Color SELECTED_RING = Color.web("#ffd166");
+    private static final Color HOVER_RING = Color.web("#58a6ff");
     private static final Color SIGNAL_RING = Color.web("#d2a8ff");
+
+    public record RelationshipHit(
+            Agent source,
+            Agent target,
+            Relationship forward,
+            Relationship reverse
+    ) {
+    }
 
     private double zoom = 1.0;
     private double offsetX = 0.0;
@@ -101,7 +110,111 @@ public final class WorldRenderer {
         return null;
     }
 
+    public Agent findAgentAtScreen(double screenX, double screenY, Canvas canvas, SimulationContext context) {
+        if (context == null || !showAgents || canvas == null) {
+            return null;
+        }
+        World world = context.getWorld();
+        double cellSize = computeBaseCellSize(canvas, world) * zoom;
+        if (cellSize <= 0) {
+            return null;
+        }
+        double hitRadius = Math.max(7.0, cellSize * 0.55);
+        Agent best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (Agent agent : context.getAgents()) {
+            if (!agent.isAlive()) {
+                continue;
+            }
+            double ax = offsetX + (agent.getPosition().x() + 0.5) * cellSize;
+            double ay = offsetY + (agent.getPosition().y() + 0.5) * cellSize;
+            double dist = Math.hypot(screenX - ax, screenY - ay);
+            if (dist <= hitRadius && (dist < bestDist - 1e-6 || (Math.abs(dist - bestDist) <= 1e-6 && best != null && agent.getId() < best.getId()))) {
+                bestDist = dist;
+                best = agent;
+            }
+        }
+        return best;
+    }
+
+    public RelationshipHit findRelationshipAtScreen(
+            double screenX,
+            double screenY,
+            Canvas canvas,
+            SimulationContext context,
+            SocialNetwork socialNetwork
+    ) {
+        if (context == null || socialNetwork == null || !showSocial || canvas == null) {
+            return null;
+        }
+        World world = context.getWorld();
+        double cellSize = computeBaseCellSize(canvas, world) * zoom;
+        if (cellSize <= 0) {
+            return null;
+        }
+        Map<Long, Agent> aliveById = new HashMap<>();
+        for (Agent a : context.getAgents()) {
+            if (a.isAlive()) {
+                aliveById.put(a.getId(), a);
+            }
+        }
+
+        double hitThreshold = Math.max(6.0, cellSize * 0.35);
+        double bestDist = Double.MAX_VALUE;
+        RelationshipHit bestHit = null;
+
+        for (Agent src : aliveById.values()) {
+            double sx = offsetX + (src.getPosition().x() + 0.5) * cellSize;
+            double sy = offsetY + (src.getPosition().y() + 0.5) * cellSize;
+            for (Relationship rel : socialNetwork.getOutgoingRelationships(src.getId())) {
+                Agent dst = aliveById.get(rel.getTargetId());
+                if (dst == null) {
+                    continue;
+                }
+                double dx = offsetX + (dst.getPosition().x() + 0.5) * cellSize;
+                double dy = offsetY + (dst.getPosition().y() + 0.5) * cellSize;
+                if (Math.hypot(dx - sx, dy - sy) < 1e-3) {
+                    continue;
+                }
+                double dist = pointToSegmentDistance(screenX, screenY, sx, sy, dx, dy);
+                if (dist <= hitThreshold && dist < bestDist) {
+                    bestDist = dist;
+                    Relationship reverse = socialNetwork.getRelationship(dst.getId(), src.getId());
+                    bestHit = new RelationshipHit(src, dst, rel, reverse);
+                }
+            }
+        }
+        return bestHit;
+    }
+
+    private static double pointToSegmentDistance(double px, double py, double x1, double y1, double x2, double y2) {
+        double vx = x2 - x1;
+        double vy = y2 - y1;
+        double wx = px - x1;
+        double wy = py - y1;
+        double lenSq = vx * vx + vy * vy;
+        if (lenSq < 1e-9) {
+            return Math.hypot(px - x1, py - y1);
+        }
+        double t = Math.max(0.0, Math.min(1.0, (wx * vx + wy * vy) / lenSq));
+        double projX = x1 + t * vx;
+        double projY = y1 + t * vy;
+        return Math.hypot(px - projX, py - projY);
+    }
+
     public void render(Canvas canvas, SimulationContext context, GroupManager groupManager, SocialNetwork socialNetwork, Long selectedAgentId) {
+        render(canvas, context, groupManager, socialNetwork, selectedAgentId, null, null);
+    }
+
+    public void render(
+            Canvas canvas,
+            SimulationContext context,
+            GroupManager groupManager,
+            SocialNetwork socialNetwork,
+            Long selectedAgentId,
+            Long hoveredAgentId,
+            RelationshipHit hoveredRelationship
+    ) {
         GraphicsContext gc = canvas.getGraphicsContext2D();
         double w = canvas.getWidth();
         double h = canvas.getHeight();
@@ -227,6 +340,40 @@ public final class WorldRenderer {
                     gc.setLineWidth(Math.max(1.5, cellSize * 0.22));
                     gc.strokeOval(px + pad * 0.3, py + pad * 0.3, cellSize - pad * 0.6, cellSize - pad * 0.6);
                 }
+
+                if (hoveredAgentId != null && hoveredAgentId == agent.getId()) {
+                    double pr = agent.getPerceptionRadius() * cellSize;
+                    if (pr > 0) {
+                        double cx = px + cellSize * 0.5;
+                        double cy = py + cellSize * 0.5;
+                        gc.setStroke(Color.web("#58a6ff", 0.32));
+                        gc.setLineWidth(1.0);
+                        gc.setLineDashes(4.0, 4.0);
+                        gc.strokeOval(cx - pr, cy - pr, pr * 2.0, pr * 2.0);
+                        gc.setLineDashes((double[]) null);
+                    }
+                    gc.setStroke(HOVER_RING);
+                    gc.setLineWidth(Math.max(1.8, cellSize * 0.24));
+                    gc.strokeOval(px + pad * 0.15, py + pad * 0.15, cellSize - pad * 0.3, cellSize - pad * 0.3);
+                }
+            }
+        }
+
+        if (hoveredRelationship != null && showSocial) {
+            Agent src = aliveById.get(hoveredRelationship.source().getId());
+            Agent dst = aliveById.get(hoveredRelationship.target().getId());
+            if (src != null && dst != null) {
+                double sx = (src.getPosition().x() + 0.5) * cellSize;
+                double sy = (src.getPosition().y() + 0.5) * cellSize;
+                double dx = (dst.getPosition().x() + 0.5) * cellSize;
+                double dy = (dst.getPosition().y() + 0.5) * cellSize;
+                gc.setStroke(HOVER_RING);
+                gc.setLineWidth(Math.max(2.2, cellSize * 0.24));
+                gc.strokeLine(sx, sy, dx, dy);
+
+                double ringR = Math.max(4.0, cellSize * 0.48);
+                gc.strokeOval(sx - ringR, sy - ringR, ringR * 2.0, ringR * 2.0);
+                gc.strokeOval(dx - ringR, dy - ringR, ringR * 2.0, ringR * 2.0);
             }
         }
 

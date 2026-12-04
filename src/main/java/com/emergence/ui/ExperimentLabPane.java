@@ -311,6 +311,8 @@ public final class ExperimentLabPane extends SplitPane {
         HBox exportBar = new HBox(8, exportCompCsvBtn, exportRunsCsvBtn, saveDbBtn);
         exportBar.setAlignment(Pos.CENTER_LEFT);
 
+        VBox.setVgrow(summaryTextArea, Priority.ALWAYS);
+
         VBox right = new VBox(10,
                 UiHelpers.sectionHeader("SIDE-BY-SIDE EXPERIMENT COMPARISON"),
                 comparisonTable,
@@ -320,7 +322,6 @@ public final class ExperimentLabPane extends SplitPane {
                 summaryTextArea
         );
         right.setPadding(new Insets(12));
-        VBox.setVgrow(summaryTextArea, Priority.ALWAYS);
         return right;
     }
 

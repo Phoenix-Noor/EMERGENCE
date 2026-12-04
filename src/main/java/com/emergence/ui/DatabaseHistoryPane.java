@@ -131,7 +131,7 @@ public final class DatabaseHistoryPane extends BorderPane {
         sessionTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         sessionTable.getSelectionModel().selectedItemProperty().addListener((obs, o, selected) -> {
             if (selected != null) {
-                loadMetricsForSession(selected.sessionId());
+                loadMetricsForSession(selected);
             }
         });
 
@@ -240,14 +240,15 @@ public final class DatabaseHistoryPane extends BorderPane {
         Button exportExpCsvBtn = UiHelpers.styledButton("Export Stored Results CSV", "#30363d", "Export stored run results for selected experiment to CSV");
         exportExpCsvBtn.setOnAction(e -> exportSelectedExperimentCsv());
 
+        VBox.setVgrow(experimentCompareArea, Priority.ALWAYS);
+
         VBox right = new VBox(8,
                 new HBox(10, UiHelpers.sectionHeader("STORED EXPERIMENT RESULTS"), exportExpCsvBtn),
                 experimentResultTable,
-                UiHelpers.sectionHeader("EXPERIMENT AGGREGATE SUMMARY"),
+                UiHelpers.sectionHeader("AGGREGATE SUMMARY"),
                 experimentCompareArea
         );
         right.setPadding(new Insets(8));
-        VBox.setVgrow(experimentCompareArea, Priority.ALWAYS);
 
         SplitPane split = new SplitPane(left, right);
         split.setDividerPositions(0.38);
@@ -302,9 +303,9 @@ public final class DatabaseHistoryPane extends BorderPane {
         }
     }
 
-    private void loadMetricsForSession(String sessionId) {
+    private void loadMetricsForSession(PersistedSessionRecord session) {
         try {
-            List<PersistedMetricRecord> metrics = repository.loadSessionMetrics(sessionId);
+            List<PersistedMetricRecord> metrics = repository.loadSessionMetrics(session.sessionId());
             sessionMetrics.setAll(metrics);
 
             List<XYChart.Data<Number, Number>> popData = new ArrayList<>(metrics.size());
@@ -316,7 +317,7 @@ public final class DatabaseHistoryPane extends BorderPane {
             histPopSeries.getData().setAll(popData);
             histCoopSeries.getData().setAll(coopData);
 
-            List<PersistedPopulationStatRecord> popStats = repository.loadPopulationStatistics(sessionId);
+            List<PersistedPopulationStatRecord> popStats = repository.loadPopulationStatistics(session.sessionId());
             if (popStats.isEmpty()) {
                 popStatsArea.setText("No population statistics snapshot recorded for this session.");
             } else {

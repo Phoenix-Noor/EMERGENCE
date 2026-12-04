@@ -1,9 +1,12 @@
 package com.emergence;
 
+import com.emergence.agent.Agent;
+import com.emergence.agent.AgentTraits;
 import com.emergence.analytics.ExperimentComparison;
 import com.emergence.analytics.ExperimentConfig;
 import com.emergence.core.SimulationConfig;
 import com.emergence.core.SimulationState;
+import com.emergence.game.GameMove;
 import com.emergence.persistence.ConfigManager;
 import com.emergence.persistence.DatabaseManager;
 import com.emergence.persistence.PersistenceException;
@@ -11,14 +14,17 @@ import com.emergence.ui.AnalyticsDashboardPane;
 import com.emergence.ui.DatabaseHistoryPane;
 import com.emergence.ui.EmergenceApp;
 import com.emergence.ui.ExperimentLabPane;
+import com.emergence.world.Position;
 import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
+import javafx.scene.canvas.Canvas;
 import javafx.scene.chart.BarChart;
 import javafx.scene.chart.LineChart;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.TabPane;
 import javafx.stage.Stage;
 import org.junit.jupiter.api.AfterAll;
@@ -253,6 +259,103 @@ class Phase7UiAndLabTest {
             app.shutdown();
             stage.close();
         });
+    }
+
+    @Test
+    void hoverModeDisplaysFullDetailsForAgentsAndRelationships() throws Exception {
+        AtomicReference<Stage> stageRef = new AtomicReference<>();
+        AtomicReference<EmergenceApp> appRef = new AtomicReference<>();
+        CountDownLatch startLatch = new CountDownLatch(1);
+
+        Platform.runLater(() -> {
+            Stage stage = new Stage();
+            EmergenceApp app = new EmergenceApp(DatabaseManager.inMemory());
+            app.start(stage);
+            stageRef.set(stage);
+            appRef.set(app);
+            startLatch.countDown();
+        });
+        assertTrue(startLatch.await(15, TimeUnit.SECONDS), "EmergenceApp failed to start");
+
+        EmergenceApp app = appRef.get();
+        Stage stage = stageRef.get();
+
+        SimulationConfig cfg = ConfigManager.createDefaultSimulationConfig();
+        cfg.setWorldWidth(20);
+        cfg.setWorldHeight(20);
+        cfg.setInitialPopulation(0);
+        cfg.setWaterFraction(0.0);
+        cfg.setHazardFraction(0.0);
+        cfg.setForestFraction(0.0);
+        cfg.setMaxPopulation(10);
+
+        runOnFxAndWait(() -> {
+            app.applySimulationConfig(cfg);
+            var ctx = app.getSimulation().getContext();
+            AgentTraits traits = new AgentTraits(0.2, 0.8, 0.7, 0.5, 0.4, 0.6);
+            Agent a1 = ctx.spawnAgent(new Position(2, 10), 75.0, 1, traits);
+            Agent a2 = ctx.spawnAgent(new Position(16, 10), 65.0, 1, traits);
+            assertNotNull(a1);
+            assertNotNull(a2);
+            app.getSimulation().getSocialNetwork().recordGameInteraction(a1, a2, GameMove.COOPERATE, 1L);
+            app.getSimulation().getSocialNetwork().recordGameInteraction(a2, a1, GameMove.DEFECT, 1L);
+            app.getSimulation().stepTick();
+        });
+
+        assertTrue(app.isHoverModeEnabled());
+        Canvas canvas = app.getWorldCanvas();
+        double cellSize = Math.max(1.0, Math.min(canvas.getWidth() / 20.0, canvas.getHeight() / 20.0));
+
+        // 1. Hover over agent #1
+        runOnFxAndWait(() -> {
+            Agent a1 = app.getSimulation().getContext().getAgents().get(0);
+            double ax = (a1.getPosition().x() + 0.5) * cellSize;
+            double ay = (a1.getPosition().y() + 0.5) * cellSize;
+            app.handleCanvasHover(ax, ay);
+        });
+        assertTrue(app.isHoverOverlayVisible(), "Hover overlay should appear over an agent");
+        String agentText = app.getHoverOverlayText();
+        assertTrue(agentText.contains("AGENT #"), "Should show agent header: " + agentText);
+        assertTrue(agentText.contains("--- Traits ---"), "Should show traits");
+        assertTrue(agentText.contains("--- Social & Memory ---"), "Should show social & memory stats");
+        assertTrue(agentText.contains("--- Decision ---"), "Should show decision breakdown");
+
+        // 2. Hover over the midpoint of the relationship edge between agent #1 and agent #2
+        runOnFxAndWait(() -> {
+            var agents = app.getSimulation().getContext().getAgents();
+            Agent a1 = agents.get(0);
+            Agent a2 = agents.get(1);
+            double midX = ((a1.getPosition().x() + a2.getPosition().x()) * 0.5 + 0.5) * cellSize;
+            double midY = ((a1.getPosition().y() + a2.getPosition().y()) * 0.5 + 0.5) * cellSize;
+            app.handleCanvasHover(midX, midY);
+        });
+        assertTrue(app.isHoverOverlayVisible(), "Hover overlay should appear over a relationship link");
+        String relText = app.getHoverOverlayText();
+        assertTrue(relText.contains("RELATIONSHIP:"), "Should show relationship header: " + relText);
+        assertTrue(relText.contains("Trust:"), "Should show trust metric");
+        assertTrue(relText.contains("Strength:"), "Should show strength metric");
+        assertTrue(relText.contains("Reverse Link"), "Should show reverse link info");
+
+        // 3. Disable Hover Mode via UI checkbox and verify overlay disappears
+        CheckBox hoverCheck = findCheckBox(stage.getScene().getRoot(), "Hover Mode");
+        assertNotNull(hoverCheck, "Hover Mode checkbox should exist in toolbar");
+        runOnFxAndWait(hoverCheck::fire);
+        assertFalse(app.isHoverModeEnabled(), "Clicking Hover Mode checkbox should disable hover mode");
+        assertFalse(app.isHoverOverlayVisible(), "Hover overlay must hide when Hover Mode is disabled");
+
+        runOnFxAndWait(() -> {
+            app.shutdown();
+            stage.close();
+        });
+    }
+
+    private static CheckBox findCheckBox(Parent root, String text) {
+        for (Node n : collectAll(root)) {
+            if (n instanceof CheckBox cb && text.equals(cb.getText())) {
+                return cb;
+            }
+        }
+        return null;
     }
 
     private static void runOnFxAndWait(Runnable action) throws Exception {
